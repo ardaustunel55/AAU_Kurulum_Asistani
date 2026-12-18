@@ -647,6 +647,60 @@ $adminMenuOk = ($mainPs1Content -match "AAU YONETICI PANELI - IDARI SISTEM VE VE
 $panelsSeparatedOk = $userMenuOk -and $adminMenuOk
 Assert-Test -Name "62. Kullanici Paneli (18 arac) ve Yonetici Paneli (12 idari) sekmelerinin tam ayrismasi" -Condition $panelsSeparatedOk
 
+# ----------------------------------------------------------------------------
+# GRUP 9: WINGET OTOMATIK SURUM KONTROLU VE GUNCELLEME TESTLERI
+# ----------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- GRUP 9: WinGet Otomatik Surum Kontrolu ve Guncelleme Testleri ---" -ForegroundColor Yellow
+
+# Test 63: Yeni WinGet guncelleme fonksiyonlarinin export edilmesi
+$wgFuncsOk = ($null -ne (Get-Command "ConvertTo-NormalizedWinGetVersion" -ErrorAction SilentlyContinue)) -and
+             ($null -ne (Get-Command "Get-WinGetLatestRelease" -ErrorAction SilentlyContinue)) -and
+             ($null -ne (Get-Command "Invoke-WinGetAutoUpdate" -ErrorAction SilentlyContinue))
+Assert-Test -Name "63. WinGet otomatik guncelleme fonksiyonlarinin yuklenmesi" -Condition $wgFuncsOk
+
+# Test 64: Surum normalizasyonu ve karsilastirma dogrulamasi
+$v1 = ConvertTo-NormalizedWinGetVersion -VersionString "v1.30.320"
+$v2 = ConvertTo-NormalizedWinGetVersion -VersionString "1.30.320.0"
+$v3 = ConvertTo-NormalizedWinGetVersion -VersionString "v1.29.380"
+$v4 = ConvertTo-NormalizedWinGetVersion -VersionString "v1.31.10-preview"
+$vBad = ConvertTo-NormalizedWinGetVersion -VersionString "gecersiz"
+$verCmpOk = ($v1 -eq $v2) -and ($v3 -lt $v1) -and ($v4 -gt $v1) -and ($null -eq $vBad)
+Assert-Test -Name "64. WinGet surum normalizasyonu ve karsilastirma mantigi" -Condition $verCmpOk -Details "v1=$v1, v3=$v3, v4=$v4"
+
+# Test 65: GitHub releases/latest WinGet surum sorgusu
+$latestWg = Get-WinGetLatestRelease -TimeoutSeconds 8
+$latestWgOk = ($null -ne $latestWg) -and ($latestWg.PSObject.Properties.Name -contains "Success") -and (
+    (-not $latestWg.Success) -or (
+        ($latestWg.TagName -match '^v?\d+\.\d+') -and
+        ($latestWg.Version -is [version]) -and
+        ($latestWg.BundleUrl -match '^https://github\.com/microsoft/winget-cli/releases/download/.*\.msixbundle$') -and
+        ($latestWg.HashUrl -match '^https://github\.com/microsoft/winget-cli/releases/download/.*\.txt$')
+    )
+)
+Assert-Test -Name "65. Get-WinGetLatestRelease API ve paket/hash baglantisi dogrulamasi" -Condition $latestWgOk -Details $(if ($latestWg.Success) { "Son surum: $($latestWg.TagName)" } else { "Cevrimdisi/API hatasi: $($latestWg.Error)" })
+
+# Test 66: Invoke-WinGetAutoUpdate -CheckOnly guvenli calisma
+$checkOnlyRes = Invoke-WinGetAutoUpdate -CheckOnly -Quiet -TimeoutSeconds 8
+$checkOnlyOk = ($null -ne $checkOnlyRes) -and ($checkOnlyRes.Status -in @("UpToDate","UpdateAvailable","Missing","CheckFailed","MissingOffline")) -and ($checkOnlyRes.Updated -eq $false)
+Assert-Test -Name "66. Invoke-WinGetAutoUpdate -CheckOnly sonuc nesnesi dogrulamasi" -Condition $checkOnlyOk -Details "Status=$($checkOnlyRes.Status), Local=$($checkOnlyRes.LocalVersion), Latest=$($checkOnlyRes.LatestTag)"
+
+# Test 67: AAU_SKIP_WINGET_UPDATE ortam degiskeni ile guvenli atlama
+$prevSkipWg = $env:AAU_SKIP_WINGET_UPDATE
+$env:AAU_SKIP_WINGET_UPDATE = "1"
+$skipRes = Invoke-WinGetAutoUpdate -Quiet
+if ($null -eq $prevSkipWg) { Remove-Item Env:AAU_SKIP_WINGET_UPDATE -ErrorAction SilentlyContinue } else { $env:AAU_SKIP_WINGET_UPDATE = $prevSkipWg }
+Assert-Test -Name "67. AAU_SKIP_WINGET_UPDATE=1 guvenli atlama kontrolu" -Condition ($skipRes.Status -eq "Skipped" -and $skipRes.Updated -eq $false)
+
+# Test 68: main.ps1 Start-Application icinde her acilista Invoke-WinGetAutoUpdate cagrisi
+$startupHookOk = ($mainPs1Content -match 'Show-OpeningAnimation -IsAdmin:\$script:AdminMode[\s\S]{0,600}Invoke-WinGetAutoUpdate[\s\S]{0,600}if \(\$script:AdminMode\)')
+Assert-Test -Name "68. main.ps1 her acilista (kullanici & yonetici) WinGet kontrolu cagrisi" -Condition $startupHookOk
+
+# Test 69: winget_check.psm1 icinde SHA-256 dogrulama ve gecici dosya temizligi
+$wgModuleContent = if (Test-Path ".\modules\installer\winget_check.psm1") { Get-Content ".\modules\installer\winget_check.psm1" -Raw } else { "" }
+$wgIntegrityOk = ($wgModuleContent -match 'Get-FileHash') -and ($wgModuleContent -match 'SHA256') -and ($wgModuleContent -match 'finally\s*\{[\s\S]{0,200}Remove-Item')
+Assert-Test -Name "69. WinGet MSIX SHA-256 butunluk dogrulamasi ve gecici dosya temizligi" -Condition $wgIntegrityOk
+
 Write-Host ""
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "TEST SONUCU: $testsPassed BASARILI / $testsFailed BASARISIZ (Toplam $($testsPassed + $testsFailed) Senaryo)" -ForegroundColor $(if ($testsFailed -eq 0) { "Green" } else { "Red" })

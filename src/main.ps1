@@ -3948,6 +3948,19 @@ function Start-Application {
         # Buyuk ASCII Acilis Animasyonu
         Show-OpeningAnimation -IsAdmin:$script:AdminMode
 
+        # Her acilista WinGet surumunu kontrol et; guncel degilse otomatik guncelle
+        if (Get-Command "Invoke-WinGetAutoUpdate" -ErrorAction SilentlyContinue) {
+            Write-Host ""
+            Write-Host "  WINGET SURUM KONTROLU" -ForegroundColor Cyan
+            Draw-HorizontalLine -Width 86 -Color DarkCyan -Char "-"
+            $wgUpdateResult = Invoke-WinGetAutoUpdate
+            if ($wgUpdateResult -and $wgUpdateResult.Status -eq "UpToDate") {
+                Start-Sleep -Milliseconds 600
+            } elseif ($wgUpdateResult -and $wgUpdateResult.Status -in @("Updated", "UpdateFailed", "CheckFailed", "MissingOffline")) {
+                Start-Sleep -Seconds 2
+            }
+        }
+
         # Baslik satirini ve ana donguyu calisma moduna gore ayarla
         if ($script:AdminMode) {
             $host.UI.RawUI.WindowTitle = "AAU Kurulum Asistani - Yonetici Paneli"
