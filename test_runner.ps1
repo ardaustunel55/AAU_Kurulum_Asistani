@@ -701,6 +701,62 @@ $wgModuleContent = if (Test-Path ".\modules\installer\winget_check.psm1") { Get-
 $wgIntegrityOk = ($wgModuleContent -match 'Get-FileHash') -and ($wgModuleContent -match 'SHA256') -and ($wgModuleContent -match 'finally\s*\{[\s\S]{0,200}Remove-Item')
 Assert-Test -Name "69. WinGet MSIX SHA-256 butunluk dogrulamasi ve gecici dosya temizligi" -Condition $wgIntegrityOk
 
+# ----------------------------------------------------------------------------
+# GRUP 10: TOPLU KURULUM HIZ, SNAPSHOT, TIMEOUT VE CIKIS KODU TESTLERI
+# ----------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- GRUP 10: Toplu Kurulum Performans, Snapshot ve Hata Kodlari Testleri ---" -ForegroundColor Yellow
+
+# Test 70: Yeni yardimci fonksiyonlarin export edilmesi ve --disable-interactivity bayragi
+$cmdInteractivityOk = ($cmdTest -contains "--disable-interactivity") -and
+                      ($null -ne (Get-Command "Invoke-WinGetCapturedCommand" -ErrorAction SilentlyContinue)) -and
+                      ($null -ne (Get-Command "Get-WinGetInstalledSnapshot" -ErrorAction SilentlyContinue))
+Assert-Test -Name "70. Build-WinGetCommand --disable-interactivity ve snapshot fonksiyonlari" -Condition $cmdInteractivityOk
+
+# Test 71: Get-WinGetInstalledSnapshot tek seferlik kurulu paket taramasi ve dogru ayristirma
+$snap = Get-WinGetInstalledSnapshot -TimeoutSeconds 30
+$snapHasReal = ($snap -is [hashtable]) -and ($snap.Count -gt 0)
+$snapBadAvail = @($snap.Values | Where-Object { $_.AvailableVersion -in @('winget','msstore') }).Count
+Assert-Test -Name "71. Get-WinGetInstalledSnapshot tek cagri ve temiz sutun ayristirma" -Condition ($snapHasReal -and $snapBadAvail -eq 0) -Details "Snapshot: $($snap.Count) paket, Hatali Available: $snapBadAvail"
+
+# Test 72: Kismi ID yanlis eslesme hatasinin (12/8/x64/64-bit) giderilmesi
+$pyCheck = Test-AppInstalled -PackageId "Python.Python.3.12" -InstalledSnapshot $snap
+$dotnetCheck = Test-AppInstalled -PackageId "Microsoft.DotNet.DesktopRuntime.8" -InstalledSnapshot $snap
+$pyActuallyInSnap = $snap.ContainsKey("python.python.3.12")
+$dotnetActuallyInSnap = $snap.ContainsKey("microsoft.dotnet.desktopruntime.8")
+$noFalsePosOk = ($pyCheck.IsInstalled -eq $pyActuallyInSnap) -and ($dotnetCheck.IsInstalled -eq $dotnetActuallyInSnap)
+Assert-Test -Name "72. Test-AppInstalled kismi ID yanlis eslesme (false-positive) korumasi" -Condition $noFalsePosOk -Details "Python=$($pyCheck.IsInstalled), DotNet8=$($dotnetCheck.IsInstalled)"
+
+# Test 73: Test-AppInstalled snapshot ile hizli (<250ms) toplu kontrol performansi
+$swBulk = [System.Diagnostics.Stopwatch]::StartNew()
+foreach ($aTest in ($allApps | Select-Object -First 20)) {
+    $null = Test-AppInstalled -Package $aTest -InstalledSnapshot $snap
+}
+$swBulk.Stop()
+Assert-Test -Name "73. 20 uygulama icin snapshot kontrol hizi (<250ms)" -Condition ($swBulk.ElapsedMilliseconds -lt 250) -Details "Sure: $($swBulk.ElapsedMilliseconds) ms"
+
+# Test 74: Resmi AppInstallerErrors.h cikis kodlari ve fallback dogrulamasi
+$wiContent = if (Test-Path ".\modules\installer\winget_installer.psm1") { Get-Content ".\modules\installer\winget_installer.psm1" -Raw } else { "" }
+$exitCodesOk = ($wiContent -match '\(-1978335216\)\s*=\s*.*NO_APPLICABLE_INSTALLER') -and
+               ($wiContent -match '\(-1978335212\)\s*=\s*.*NO_APPLICATIONS_FOUND') -and
+               ($wiContent -match '\(-1978335215\)\s*=\s*.*INSTALLER_HASH_MISMATCH') -and
+               ($wiContent -match '\(-1978335189\)\s*=\s*.*UPDATE_NOT_APPLICABLE') -and
+               ($wiContent -match '\(-1978335146\)\s*=\s*.*INSTALLER_PROHIBITS_ELEVATION')
+Assert-Test -Name "74. Resmi Microsoft WinGet cikis kodlari dogrulamasi" -Condition $exitCodesOk
+
+# Test 75: Invoke-SingleWinGetProcess --log, zaman asimi ve guvenli ESC iptal kontrolu
+$singleProcSafetyOk = ($wiContent -match "'--log'") -and
+                      ($wiContent -match 'TimeoutSeconds\s*=\s*480') -and
+                      ($wiContent -match 'IsInputRedirected') -and
+                      ($wiContent -match 'TimedOut\s*=\s*\$true')
+Assert-Test -Name "75. Kurulum surecinde --log, zaman asimi ve guvenli iptal kontrolu" -Condition $singleProcSafetyOk
+
+# Test 76: Invoke-BulkInstall tek seferlik source update ve snapshot kullanimi
+$bulkOptOk = ($wiContent -match "'source',\s*'update',\s*'--disable-interactivity'") -and
+             ($wiContent -match 'Get-WinGetInstalledSnapshot\s+-TimeoutSeconds\s+30') -and
+             ($wiContent -match '-InstalledSnapshot\s+\$installedSnapshot')
+Assert-Test -Name "76. Invoke-BulkInstall tek seferlik kaynak yenileme ve snapshot kullanimi" -Condition $bulkOptOk
+
 Write-Host ""
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "TEST SONUCU: $testsPassed BASARILI / $testsFailed BASARISIZ (Toplam $($testsPassed + $testsFailed) Senaryo)" -ForegroundColor $(if ($testsFailed -eq 0) { "Green" } else { "Red" })

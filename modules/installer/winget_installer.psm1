@@ -139,17 +139,34 @@ try {
     } -SupportEvent -ErrorAction SilentlyContinue
 } catch {}
 
+# Resmi Microsoft WinGet (AppInstallerErrors.h) cikis kodlari
 $script:WinGetExitCodes = @{
     0             = 'Basarili'
     3010          = 'Basarili (Yeniden baslatma gerekli)'
-    (-1978335231) = 'Paket katalogda bulunamadi'
-    (-1978335230) = 'Paket kaynagi bulunamadi'
-    (-1978335215) = 'Baska bir kurulum zaten devam ediyor'
-    (-1978335212) = 'Kullanici islemi iptal etti'
-    (-1978335208) = 'Yonetici (Administrator) yetkisi gerekli'
-    (-1978335189) = 'Hash/Karma dogrulamasi basarisiz oldu'
-    (-1978335178) = 'Paket zaten en guncel surumde'
-    (-1978335160) = 'Gereksinimler veya isletim sistemi desteklenmiyor'
+    (-98)         = 'Zaman asimi (WinGet yanit vermedi ve sonlandirildi)'
+    (-99)         = 'Kullanici islemi iptal etti'
+    (-1978335231) = 'Dahili WinGet hatasi (INTERNAL_ERROR)'
+    (-1978335230) = 'Gecersiz komut satiri argumani (INVALID_CL_ARGUMENTS)'
+    (-1978335224) = 'Indirme basarisiz oldu (DOWNLOAD_FAILED)'
+    (-1978335217) = 'Paket kaynagi verisi eksik (SOURCE_DATA_MISSING)'
+    (-1978335216) = 'Sistem/mimari icin uygun yukleyici bulunamadi (NO_APPLICABLE_INSTALLER)'
+    (-1978335215) = 'Kurulum dosyasi hash dogrulamasi basarisiz (INSTALLER_HASH_MISMATCH)'
+    (-1978335212) = 'Paket katalogda bulunamadi (NO_APPLICATIONS_FOUND)'
+    (-1978335211) = 'Tanimli paket kaynagi yok (NO_SOURCES_DEFINED)'
+    (-1978335210) = 'Birden fazla eslesen paket bulundu (MULTIPLE_APPLICATIONS_FOUND)'
+    (-1978335208) = 'WinGet uzanti hatasi (EXTENSION_PUBLIC_FAILED)'
+    (-1978335207) = 'Yonetici (Administrator) yetkisi gerekli (COMMAND_REQUIRES_ADMIN)'
+    (-1978335205) = 'Microsoft Store ilke tarafindan engellenmis (MSSTORE_BLOCKED_BY_POLICY)'
+    (-1978335202) = 'Microsoft Store kurulumu basarisiz (MSSTORE_INSTALL_FAILED)'
+    (-1978335189) = 'Uygulanabilir guncelleme yok / zaten guncel (UPDATE_NOT_APPLICABLE)'
+    (-1978335188) = 'Toplu guncellemede bazi paketler basarisiz (UPDATE_ALL_HAS_FAILURE)'
+    (-1978335178) = 'Gecersiz JSON dosyasi (JSON_INVALID_FILE)'
+    (-1978335163) = 'Paket kaynagi acilamadi (SOURCE_OPEN_FAILED)'
+    (-1978335162) = 'Kaynak sozlesmeleri kabul edilmedi (SOURCE_AGREEMENTS_NOT_ACCEPTED)'
+    (-1978335160) = 'Gerekli kaynak dosyasi eksik (MISSING_RESOURCE_FILE)'
+    (-1978335153) = 'Mevcut surum daha yeni veya esit (UPGRADE_VERSION_NOT_NEWER)'
+    (-1978335146) = 'Yukleyici yonetici (elevated) modda calismayi reddediyor (INSTALLER_PROHIBITS_ELEVATION)'
+    (-1978335135) = 'Paket zaten kurulu (PACKAGE_ALREADY_INSTALLED)'
 }
 
 # ============================================================================
@@ -349,13 +366,219 @@ function Set-SafeCursorPosition([int]$Left, [int]$Top) {
 }
 
 # ============================================================================
+# HELPER: INVOKE-WINGETCAPTUREDCOMMAND (Zaman asimli, kilitlenmeyen cikti okuma)
+# ============================================================================
+function Invoke-WinGetCapturedCommand {
+<#
+.SYNOPSIS
+    WinGet alt komutlarini (list, source update vb.) UTF-8, deadlock-guvenli ve
+    zaman asimli olarak calistirir.
+.OUTPUTS
+    [hashtable] ExitCode, StdOut, StdErr, TimedOut
+#>
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [int]$TimeoutSeconds = 30
+    )
+
+    $res = @{
+        ExitCode = -1
+        StdOut   = ""
+        StdErr   = ""
+        TimedOut = $false
+    }
+
+    $wingetExe = (Get-Command "winget.exe" -ErrorAction SilentlyContinue).Source
+    if (-not $wingetExe) {
+        $res.StdErr = "winget.exe bulunamadi"
+        return $res
+    }
+
+    $proc = $null
+    try {
+        $argStr = ($Arguments | ForEach-Object {
+            if ($_ -match '\s') { "`"$_`"" } else { $_ }
+        }) -join ' '
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName               = $wingetExe
+        $psi.Arguments              = $argStr
+        $psi.UseShellExecute        = $false
+        $psi.CreateNoWindow         = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError  = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding  = [System.Text.Encoding]::UTF8
+
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+
+        $timeoutMs = if ($TimeoutSeconds -gt 0) { $TimeoutSeconds * 1000 } else { [int]::MaxValue }
+        $finished = $proc.WaitForExit($timeoutMs)
+
+        if (-not $finished) {
+            $res.TimedOut = $true
+            $res.ExitCode = -98
+            $res.StdErr   = "Zaman asimi ($TimeoutSeconds sn): winget $($Arguments -join ' ')"
+            Write-LogWarn $res.StdErr
+            Stop-ProcessTree -ProcessId $proc.Id -ProcessName "winget.exe"
+            return $res
+        }
+
+        $proc.WaitForExit()
+        $res.ExitCode = [int]$proc.ExitCode
+        if ($outTask.Wait(3000)) { $res.StdOut = $outTask.Result }
+        if ($errTask.Wait(3000)) { $res.StdErr = $errTask.Result }
+    } catch {
+        $res.ExitCode = -99
+        $res.StdErr   = $_.Exception.Message
+        Write-LogWarn "Invoke-WinGetCapturedCommand hatasi: $($_.Exception.Message)"
+    } finally {
+        if ($proc) { try { $proc.Dispose() } catch {} }
+    }
+
+    return $res
+}
+
+# ============================================================================
+# HELPER: CONVERTFROM-WINGETLISTOUTPUT (Header sutun indeksli TR/EN ayristirici)
+# ============================================================================
+function ConvertFrom-WinGetListOutput {
+    param([string]$OutputText)
+
+    $map = @{}
+    if ([string]::IsNullOrWhiteSpace($OutputText)) { return $map }
+
+    $lines = @($OutputText -split "`r?`n")
+    $headerIdx = -1
+    $dashIdx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*-{10,}\s*$') {
+            $dashIdx = $i
+            if ($i -gt 0) { $headerIdx = $i - 1 }
+            break
+        }
+    }
+    if ($dashIdx -lt 0) { return $map }
+
+    $idStart    = -1
+    $verStart   = -1
+    $availStart = -1
+    $srcStart   = -1
+    if ($headerIdx -ge 0) {
+        $hdr = $lines[$headerIdx]
+        if ($hdr -match '\s+(Id|Kimlik)\b')                                      { $idStart    = $hdr.IndexOf($matches[1], $matches.Index) }
+        if ($hdr -match '\s+(Version|Sürüm|Surum)\b')                            { $verStart   = $hdr.IndexOf($matches[1], $matches.Index) }
+        if ($hdr -match '\s+(Available|Kullanılabilir|Kullanilabilir|Mevcut)\b') { $availStart = $hdr.IndexOf($matches[1], $matches.Index) }
+        if ($hdr -match '\s+(Source|Kaynak)\b')                                  { $srcStart   = $hdr.IndexOf($matches[1], $matches.Index) }
+    }
+
+    $useColumns = ($idStart -gt 0 -and $verStart -gt $idStart)
+
+    for ($i = ($dashIdx + 1); $i -lt $lines.Count; $i++) {
+        $rawLine = $lines[$i]
+        if ([string]::IsNullOrWhiteSpace($rawLine)) { continue }
+
+        $pName  = ""
+        $pId    = ""
+        $pVer   = ""
+        $pAvail = ""
+        $pSrc   = ""
+
+        if ($useColumns -and $rawLine.Length -gt $idStart) {
+            $pName = $rawLine.Substring(0, [Math]::Min($idStart, $rawLine.Length)).Trim()
+            if ($rawLine.Length -gt $verStart) {
+                $pId = $rawLine.Substring($idStart, $verStart - $idStart).Trim()
+                if ($availStart -gt $verStart -and $rawLine.Length -gt $availStart) {
+                    $pVer = $rawLine.Substring($verStart, $availStart - $verStart).Trim()
+                    if ($srcStart -gt $availStart -and $rawLine.Length -gt $srcStart) {
+                        $pAvail = $rawLine.Substring($availStart, $srcStart - $availStart).Trim()
+                        $pSrc   = $rawLine.Substring($srcStart).Trim()
+                    } else {
+                        $pAvail = $rawLine.Substring($availStart).Trim()
+                    }
+                } elseif ($srcStart -gt $verStart -and $rawLine.Length -gt $srcStart) {
+                    $pVer = $rawLine.Substring($verStart, $srcStart - $verStart).Trim()
+                    $pSrc = $rawLine.Substring($srcStart).Trim()
+                } else {
+                    $pVer = $rawLine.Substring($verStart).Trim()
+                }
+            }
+        } else {
+            $parts = $rawLine.Trim() -split '\s{2,}'
+            if ($parts.Count -ge 3) {
+                $pName = $parts[0].Trim()
+                $pId   = $parts[1].Trim()
+                $pVer  = $parts[2].Trim()
+                if ($parts.Count -ge 4) {
+                    $cand = $parts[3].Trim()
+                    if ($cand -in @('winget', 'msstore')) {
+                        $pSrc = $cand
+                    } else {
+                        $pAvail = $cand
+                        if ($parts.Count -ge 5) { $pSrc = $parts[4].Trim() }
+                    }
+                }
+            }
+        }
+
+        if (-not $pId -or $pId -match '\s' -or $pId -match '^(ARP|MSIX)\\') { continue }
+        if ($pAvail -in @('winget', 'msstore')) {
+            $pSrc = $pAvail
+            $pAvail = ""
+        }
+        if ($pAvail -and $pAvail -notmatch '^\d') {
+            $pAvail = ""
+        }
+
+        $key = $pId.ToLowerInvariant()
+        if (-not $map.ContainsKey($key) -or ($pAvail -and -not $map[$key].AvailableVersion)) {
+            $map[$key] = @{
+                Id               = $pId
+                Name             = $pName
+                InstalledVersion = $pVer
+                AvailableVersion = $pAvail
+                Source           = $pSrc
+            }
+        }
+    }
+
+    return $map
+}
+
+# ============================================================================
+# HELPER: GET-WINGETINSTALLEDSNAPSHOT (Toplu kurulum icin tek seferlik liste)
+# ============================================================================
+function Get-WinGetInstalledSnapshot {
+<#
+.SYNOPSIS
+    Tum kurulu WinGet paketlerini TEK BIR 'winget list' cagrisiyla okuyup
+    tam Id bazli hizli arama tablosu (hashtable) olarak dondurur.
+.OUTPUTS
+    [hashtable] Anahtar: kucuk harf tam Paket ID
+#>
+    param([int]$TimeoutSeconds = 30)
+
+    $captured = Invoke-WinGetCapturedCommand -Arguments @('list', '--accept-source-agreements', '--disable-interactivity') -TimeoutSeconds $TimeoutSeconds
+    if ($captured.TimedOut -or -not $captured.StdOut) {
+        return @{}
+    }
+
+    $map = ConvertFrom-WinGetListOutput -OutputText $captured.StdOut
+    Write-LogInfo "WinGet snapshot hazirlandi: $($map.Count) eslesen paket."
+    return $map
+}
+
+# ============================================================================
 # TEST-APPINSTALLED
 # ============================================================================
 function Test-AppInstalled {
 <#
 .SYNOPSIS
     Belirtilen paketin zaten kurulu olup olmadigini ve surumunu tespit eder.
-    WinGet ve Windows Kayit Defteri (Registry) uzerinden cift asamali denetler.
+    Toplu kurulumda onceden alinmis -InstalledSnapshot ile anlik (<1ms) ve
+    tam ID eslesmeli denetim yapar; hatali kismi ID eslesmelerini engeller.
 .OUTPUTS
     [hashtable] IsInstalled, InstalledVersion, AvailableVersion
 #>
@@ -363,7 +586,9 @@ function Test-AppInstalled {
         [Parameter(Mandatory, ValueFromPipeline)]
         [Alias("PackageId", "Id", "Package_Id", "App", "Application", "Program")]
         $Package,
-        [string]$Source
+        [string]$Source,
+        [hashtable]$InstalledSnapshot = $null,
+        [int]$TimeoutSeconds = 20
     )
 
     $PackageId = ""
@@ -389,62 +614,41 @@ function Test-AppInstalled {
 
     if (-not $PackageId -and -not $AppName) { return $result }
 
-    # Asama 1: WinGet list ile kontrol (PackageId mevcutsa)
+    # Asama 1A: Toplu kurulum snapshot verilmisse tekil winget sureci acmadan aninda kontrol et
+    if ($null -ne $InstalledSnapshot -and $PackageId) {
+        $snapKey = $PackageId.ToLowerInvariant()
+        if ($InstalledSnapshot.ContainsKey($snapKey)) {
+            $entry = $InstalledSnapshot[$snapKey]
+            $result.IsInstalled      = $true
+            $result.InstalledVersion = $entry.InstalledVersion
+            $result.AvailableVersion = $entry.AvailableVersion
+            Write-LogInfo "Paket kurulu tespit edildi (Snapshot): $PackageId (Surum: $($result.InstalledVersion))"
+            return $result
+        }
+        return $result
+    }
+
+    # Asama 1B: Tekli kontrol veya kurulum sonrasi dogrulama (tam ID + --exact + zaman asimli)
     if ($PackageId) {
         try {
-            $listArgs = @('list', '--id', $PackageId, '--accept-source-agreements')
+            $listArgs = @('list', '--id', $PackageId, '--exact', '--accept-source-agreements', '--disable-interactivity')
             $srcLower = if ($Source) { $Source.ToLower() } else { "" }
             if ($srcLower -in $script:AllowedSources) {
                 $listArgs += '--source'
                 $listArgs += $srcLower
             }
 
-            $output = & winget.exe @listArgs 2>$null
-            if ($LASTEXITCODE -eq 0 -and $output) {
-                $outputStr = ($output | Out-String)
-                # WinGet "No installed package found" / "Kurulu paket bulunamadi" mesajini yakala
-                if ($outputStr -match 'No installed package|Kurulu paket bulunamadi') {
-                    # WinGet cikis kodu 0 ama paket yok — exact olmadan tekrar dene
-                } elseif ($outputStr -match [regex]::Escape($PackageId)) {
-                    $result.IsInstalled = $true
-                    foreach ($line in $output) {
-                        $trimmed = $line.Trim()
-                        if ($trimmed -match [regex]::Escape($PackageId)) {
-                            $parts = $trimmed -split '\s{2,}'
-                            if ($parts.Count -ge 3) {
-                                $result.InstalledVersion = $parts[2].Trim()
-                            }
-                            if ($parts.Count -ge 4) {
-                                $result.AvailableVersion = $parts[3].Trim()
-                            }
-                            break
-                        }
-                    }
-                    Write-LogInfo "Paket kurulu tespit edildi (WinGet): $PackageId (Surum: $($result.InstalledVersion))"
+            $captured = Invoke-WinGetCapturedCommand -Arguments $listArgs -TimeoutSeconds $TimeoutSeconds
+            if (-not $captured.TimedOut -and $captured.ExitCode -eq 0 -and $captured.StdOut) {
+                $parsedMap = ConvertFrom-WinGetListOutput -OutputText $captured.StdOut
+                $exactKey = $PackageId.ToLowerInvariant()
+                if ($parsedMap.ContainsKey($exactKey)) {
+                    $entry = $parsedMap[$exactKey]
+                    $result.IsInstalled      = $true
+                    $result.InstalledVersion = $entry.InstalledVersion
+                    $result.AvailableVersion = $entry.AvailableVersion
+                    Write-LogInfo "Paket kurulu tespit edildi (WinGet exact): $PackageId (Surum: $($result.InstalledVersion))"
                     return $result
-                }
-            }
-            # Exact flag olmadan bulamazsa, kismi eslesme ile tekrar dene
-            if (-not $result.IsInstalled -and $PackageId -match '\.') {
-                $partialId = ($PackageId -split '\.')[-1]
-                $listArgs2 = @('list', '--name', $partialId, '--accept-source-agreements')
-                $output2 = & winget.exe @listArgs2 2>$null
-                if ($LASTEXITCODE -eq 0 -and $output2) {
-                    $outputStr2 = ($output2 | Out-String)
-                    if ($outputStr2 -match [regex]::Escape($PackageId) -or $outputStr2 -match [regex]::Escape($partialId)) {
-                        $result.IsInstalled = $true
-                        foreach ($line in $output2) {
-                            $trimmed = $line.Trim()
-                            if ($trimmed -match [regex]::Escape($partialId) -and $trimmed -notmatch '^-+$|^Name|^Ad') {
-                                $parts = $trimmed -split '\s{2,}'
-                                if ($parts.Count -ge 3) { $result.InstalledVersion = $parts[2].Trim() }
-                                if ($parts.Count -ge 4) { $result.AvailableVersion = $parts[3].Trim() }
-                                break
-                            }
-                        }
-                        Write-LogInfo "Paket kurulu tespit edildi (WinGet partial): $PackageId"
-                        return $result
-                    }
                 }
             }
         } catch {
@@ -452,20 +656,20 @@ function Test-AppInstalled {
         }
     }
 
-    # Asama 2: WinGet list bulamazsa Kayit Defteri (Registry) ile dogrula
+    # Asama 2: WinGet list bulamazsa Kayit Defteri (Registry) uzerinde TAM eslesme ile dogrula
+    # (Onbellek varsa kullanilir; kismi '12'/'8'/'x64'/'64-bit' gibi yanlis eslesmeler yapilmaz!)
     try {
         if (Get-Command 'Get-InstalledPrograms' -ErrorAction SilentlyContinue) {
             $installed = Get-InstalledPrograms
             $matched = $installed | Where-Object {
-                ($AppName -and $_.Name -like "*$AppName*") -or
-                ($PackageId -and $_.Name -like "*$PackageId*") -or
-                ($PackageId -and $_.WinGetId -and $_.WinGetId -like "*$PackageId*")
+                ($PackageId -and $_.WinGetId -and $_.WinGetId -ieq $PackageId) -or
+                ($AppName -and $_.Name -ieq $AppName)
             } | Select-Object -First 1
 
             if ($matched) {
                 $result.IsInstalled = $true
                 $result.InstalledVersion = $matched.Version
-                Write-LogInfo "Paket kurulu tespit edildi (Registry): $($matched.Name) (Surum: $($matched.Version))"
+                Write-LogInfo "Paket kurulu tespit edildi (Registry exact): $($matched.Name) (Surum: $($matched.Version))"
                 return $result
             }
         }
@@ -530,7 +734,8 @@ function Build-WinGetCommand {
 
     $installArgs += @(
         '--accept-source-agreements',
-        '--accept-package-agreements'
+        '--accept-package-agreements',
+        '--disable-interactivity'
     )
 
     if ($Action -eq 'reinstall') {
@@ -946,7 +1151,8 @@ function Invoke-SingleWinGetProcess {
         [int]$BulkTotal = 1,
         [int]$BulkCompleted = 0,
         [int]$BulkSuccess = 0,
-        [int]$BulkFail = 0
+        [int]$BulkFail = 0,
+        [int]$TimeoutSeconds = 480
     )
 
     $result = @{
@@ -954,28 +1160,103 @@ function Invoke-SingleWinGetProcess {
         StdOut    = ""
         StdErr    = ""
         Cancelled = $false
+        TimedOut  = $false
     }
 
+    $tempLogPath = $null
+    $proc = $null
+    $trackedEntry = $null
+
     try {
-        Write-LogInfo "WinGet baslatiliyor: $WingetExe $($Arguments -join ' ')"
+        $runArgs = @($Arguments)
+        if ($runArgs.Count -gt 0 -and $runArgs[0] -in @('install', 'upgrade') -and ($runArgs -notcontains '--log') -and ($runArgs -notcontains '-o')) {
+            $tempLogPath = Join-Path $env:TEMP ("AAU_WinGet_" + [guid]::NewGuid().ToString("N") + ".log")
+            $runArgs += '--log'
+            $runArgs += $tempLogPath
+        }
+
+        Write-LogInfo "WinGet baslatiliyor: $WingetExe $($runArgs -join ' ')"
         Write-Host ""
         Write-Host "  --- WinGet Canli Kurulum & Ilerleme Cubugu ---" -ForegroundColor DarkCyan
+        Write-Host "  [Iptal: ESC veya Q | Zaman asimi: $TimeoutSeconds sn]" -ForegroundColor DarkGray
         Write-Host ""
 
-        $argStr = ($Arguments | ForEach-Object {
+        $argStr = ($runArgs | ForEach-Object {
             if ($_ -match '\s') { "`"$_`"" } else { $_ }
         }) -join ' '
 
-        $proc = Start-Process -FilePath $WingetExe -ArgumentList $argStr -NoNewWindow -Wait -PassThru -ErrorAction Stop
-        $result.ExitCode = if ($null -ne $proc -and $null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { 0 }
-        $result.StdOut = "WinGet canli konsol ciktisi (Kod: $($result.ExitCode))"
+        $proc = Start-Process -FilePath $WingetExe -ArgumentList $argStr -NoNewWindow -PassThru -ErrorAction Stop
+        if ($proc -and $global:AauActiveInstallers) {
+            $trackedEntry = [PSCustomObject]@{ Id = $proc.Id; AppName = $AppName }
+            $null = $global:AauActiveInstallers.Add($trackedEntry)
+        }
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($proc -and -not $proc.HasExited) {
+            # Guvenli iptal kontrolu (yonlendirilmis konsolda hata uretmez)
+            try {
+                if (-not [Console]::IsInputRedirected -and [Console]::KeyAvailable) {
+                    $key = [Console]::ReadKey($true)
+                    if ($key.Key -eq [ConsoleKey]::Escape -or $key.Key -eq [ConsoleKey]::Q) {
+                        $result.Cancelled = $true
+                        $result.ExitCode  = -99
+                        $result.StdErr    = "Kullanici tarafindan iptal edildi (ESC/Q)"
+                        Stop-ProcessTree -ProcessId $proc.Id -ProcessName $AppName
+                        break
+                    }
+                }
+            } catch {}
+
+            # Zaman asimi korumasi (donmus/asili kalan kurulumlarin kuyrugu kilitlemesini onler)
+            if ($TimeoutSeconds -gt 0 -and $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $result.TimedOut = $true
+                $result.ExitCode = -98
+                $result.StdErr   = "Zaman asimi ($TimeoutSeconds sn): WinGet islemi yanit vermedi ve sonlandirildi."
+                Write-LogWarn "$AppName icin WinGet zaman asimina ugradi ($TimeoutSeconds sn), surec sonlandiriliyor..."
+                Write-Host ""
+                Write-Host "  [UYARI] $AppName $TimeoutSeconds sn icinde tamamlanmadi; siradaki programa geciliyor..." -ForegroundColor Yellow
+                Stop-ProcessTree -ProcessId $proc.Id -ProcessName $AppName
+                break
+            }
+
+            Start-Sleep -Milliseconds 250
+        }
+        $sw.Stop()
+
+        if (-not $result.Cancelled -and -not $result.TimedOut) {
+            try { $proc.WaitForExit() } catch {}
+            $result.ExitCode = if ($null -ne $proc -and $null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { 0 }
+            $result.StdOut   = "WinGet canli konsol ciktisi (Kod: $($result.ExitCode))"
+        }
+
+        # Basarisizsa gercek WinGet log dosyasinin son satirlarini fallback/raporlama icin oku
+        if ($tempLogPath -and (Test-Path -LiteralPath $tempLogPath)) {
+            try {
+                $logTail = @(Get-Content -LiteralPath $tempLogPath -Encoding UTF8 -Tail 30 -ErrorAction SilentlyContinue)
+                if ($logTail.Count -gt 0) {
+                    $logText = ($logTail -join "`n").Trim()
+                    if ($result.ExitCode -ne 0 -and -not $result.Cancelled -and -not $result.TimedOut) {
+                        $result.StdOut = $logText
+                        $errLine = $logTail | Where-Object { $_ -match 'ERROR|FAIL|1603|No applicable|No package|access is denied|hash' } | Select-Object -Last 1
+                        if ($errLine) { $result.StdErr = $errLine.Trim() }
+                    }
+                }
+            } catch {}
+        }
 
         Write-Host ""
-        Write-LogInfo "WinGet tamamlandi: $AppName (ExitCode: $($result.ExitCode))"
+        Write-LogInfo "WinGet tamamlandi: $AppName (ExitCode: $($result.ExitCode), Sure: $([int]$sw.Elapsed.TotalSeconds)s)"
     } catch {
         $result.StdErr   = "Islem hatasi: $($_.Exception.Message)"
         $result.ExitCode = -99
         Write-LogError "WinGet calistirma istisnasi: $($_.Exception.Message)"
+    } finally {
+        if ($trackedEntry -and $global:AauActiveInstallers) {
+            try { [void]$global:AauActiveInstallers.Remove($trackedEntry) } catch {}
+        }
+        if ($tempLogPath -and (Test-Path -LiteralPath $tempLogPath)) {
+            Remove-Item -LiteralPath $tempLogPath -Force -ErrorAction SilentlyContinue
+        }
     }
 
     return $result
@@ -1123,7 +1404,9 @@ function Invoke-WinGetInstall {
         [int]$BulkTotal = 1,
         [int]$BulkCompleted = 0,
         [int]$BulkSuccess = 0,
-        [int]$BulkFail = 0
+        [int]$BulkFail = 0,
+        [hashtable]$InstalledSnapshot = $null,
+        [int]$TimeoutSeconds = 480
     )
 
     Initialize-InstallerPaths
@@ -1173,18 +1456,20 @@ function Invoke-WinGetInstall {
     # Asama 1: Kurulum ve Surum Durumu Kontrolu
     Update-InstallProgress -StatusText "Kurulum durumu kontrol ediliyor..." -SpinnerFrame 0 `
         -MessageText "$dispName icin sistem durumu denetleniyor..."
-    Start-Sleep -Milliseconds 250
 
-    $installedStatus = Test-AppInstalled -Package $App
+    $installedStatus = Test-AppInstalled -Package $App -InstalledSnapshot $InstalledSnapshot
 
     if ($installedStatus.IsInstalled -and $Action -eq 'install') {
         if ($IsBulkMode) {
-            if ($installedStatus.AvailableVersion -and $installedStatus.AvailableVersion -ne $installedStatus.InstalledVersion) {
-                # Toplu kurulumda guncelleme mevcutsa guncelle
+            $hasRealUpdate = ($installedStatus.AvailableVersion -and
+                              $installedStatus.AvailableVersion -notin @('winget', 'msstore') -and
+                              $installedStatus.AvailableVersion -match '^\d' -and
+                              $installedStatus.AvailableVersion -ne $installedStatus.InstalledVersion)
+            if ($hasRealUpdate) {
+                # Toplu kurulumda gercek guncelleme mevcutsa guncelle
                 $Action = 'upgrade'
                 Update-InstallProgress -StatusText "Guncelleme mevcut, yukleniyor..." -SpinnerFrame 0 `
                     -MessageText "$dispName ($($installedStatus.InstalledVersion) -> $($installedStatus.AvailableVersion)) guncelleniyor..."
-                Start-Sleep -Milliseconds 400
             } else {
                 # Zaten guncel, atla
                 $verInfo = if ($installedStatus.InstalledVersion) { " (Surum: $($installedStatus.InstalledVersion))" } else { "" }
@@ -1199,7 +1484,7 @@ function Invoke-WinGetInstall {
                     -Success $true -SkipReason $installResult.SkipReason
 
                 Write-LogInfo "$dispName zaten guncel, atlandi."
-                Start-Sleep -Seconds 1
+                Start-Sleep -Milliseconds 300
                 return $installResult
             }
         }
@@ -1236,9 +1521,10 @@ function Invoke-WinGetInstall {
     # 1. Calistirma Denemesi
     $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $installArgs `
         -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
-        -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail
+        -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail `
+        -TimeoutSeconds $TimeoutSeconds
 
-    # Kullanici iptal ettiyse fallback'lere girmeden hemen don
+    # Kullanici iptal ettiyse veya zaman asimina ugradiysa fallback'lere girmeden don
     if ($exec.Cancelled) {
         $installResult.Cancelled  = $true
         $installResult.Success    = $false
@@ -1261,12 +1547,39 @@ function Invoke-WinGetInstall {
         return $installResult
     }
 
+    if ($exec.TimedOut) {
+        $installResult.Success  = $false
+        $installResult.ExitCode = -98
+        $installResult.StdErr   = $exec.StdErr
+        $endTime = Get-Date
+        $installResult.Duration = [int]($endTime - $startTime).TotalSeconds
+        Update-InstallProgress -StatusText "ZAMAN ASIMI" -SpinnerFrame 0 -MessageText $exec.StdErr
+        Write-InstallLog -App $App -StartTime $startTime -EndTime $endTime `
+            -ExitCode -98 -StdOut $exec.StdOut -StdErr $exec.StdErr -Success $false `
+            -Verified $false -VerifiedVersion $null
+        Start-Sleep -Milliseconds 600
+        return $installResult
+    }
+
     $combinedOutput = "$($exec.StdOut)`n$($exec.StdErr)"
 
-    # --- KADEMELI AKILLI FALLBACK SISTEMI ---
+    # --- KADEMELI AKILLI FALLBACK SISTEMI (RESMI AppInstallerErrors.h KODLARIYLA) ---
 
-    # Fallback 1: Eger paket tam eslesmediyse (--exact kisiti kaldirilarak tekrar dene)
-    if ($exec.ExitCode -ne 0 -and ($exec.ExitCode -eq -1978335231 -or $combinedOutput -match 'No package found|bulunamadi|eşleşen.*paket.*yok')) {
+    # Fallback 0: Gecici indirme hatasinda (DOWNLOAD_FAILED = -1978335224) 1 kez tekrar dene
+    if ($exec.ExitCode -eq -1978335224) {
+        Update-InstallProgress -StatusText "Indirme hatasi, tekrar deneniyor..." -SpinnerFrame 1 `
+            -MessageText "$dispName indirmesi basarisiz oldu, 3 sn sonra tekrar deneniyor..."
+        Write-LogWarn "$dispName indirme hatasi (-1978335224), 1 kez tekrar deneniyor..."
+        Start-Sleep -Seconds 3
+        $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $installArgs `
+            -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
+            -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail `
+            -TimeoutSeconds $TimeoutSeconds
+        $combinedOutput = "$($exec.StdOut)`n$($exec.StdErr)"
+    }
+
+    # Fallback 1: Eger paket tam eslesmediyse (NO_APPLICATIONS_FOUND = -1978335212) --exact kaldirarak dene
+    if (-not $exec.Cancelled -and -not $exec.TimedOut -and $exec.ExitCode -ne 0 -and ($exec.ExitCode -eq -1978335212 -or $combinedOutput -match 'No package found|bulunamadi|eslesen.*paket.*yok')) {
         Update-InstallProgress -StatusText "Tam eslesme bulunamadi, serbest arama deneniyor..." -SpinnerFrame 2 `
             -MessageText "$dispName icin --exact anahtari kaldirilarak araniyor..."
         Write-LogWarn "$dispName tam ID ile bulunamadi, --exact olmadan tekrar deneniyor..."
@@ -1274,7 +1587,8 @@ function Invoke-WinGetInstall {
         if ($fallbackArgs1) {
             $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $fallbackArgs1 `
                 -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
-                -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail
+                -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail `
+                -TimeoutSeconds $TimeoutSeconds
             if ($exec.Cancelled) {
                 $installResult.Cancelled  = $true
                 $installResult.Success    = $false
@@ -1292,16 +1606,17 @@ function Invoke-WinGetInstall {
         }
     }
 
-    # Fallback 2: Eger uygun yukleyici bulunamadiysa (Mimari veya Kapsam serbest birak)
-    if ($exec.ExitCode -ne 0 -and ($exec.ExitCode -eq -1978335215 -or $combinedOutput -match 'No applicable installer|uygun yukleyici bulunamadi')) {
+    # Fallback 2: Eger uygun yukleyici bulunamadiysa (NO_APPLICABLE_INSTALLER = -1978335216) mimari/kapsam serbest birak
+    if (-not $exec.Cancelled -and -not $exec.TimedOut -and $exec.ExitCode -ne 0 -and ($exec.ExitCode -eq -1978335216 -or $combinedOutput -match 'No applicable installer|uygun yukleyici bulunamadi')) {
         Update-InstallProgress -StatusText "Uygun yukleyici araniyor (mimari/kapsam serbest)..." -SpinnerFrame 3 `
             -MessageText "$dispName icin mimari/kapsam kisitlamasi kaldirilarak deneniyor..."
-        Write-LogWarn "$dispName icin mimari/kapsam kisitlamasi kaldirilarak deneniyor..."
+        Write-LogWarn "$dispName icin mimari/kapsam kisitlamasi kaldirilarak deneniyor (-1978335216)..."
         $fallbackArgs2 = Build-WinGetCommand -App $App -Action $Action -NoExact -NoArch -NoScope
         if ($fallbackArgs2) {
             $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $fallbackArgs2 `
                 -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
-                -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail
+                -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail `
+                -TimeoutSeconds $TimeoutSeconds
             if ($exec.Cancelled) {
                 $installResult.Cancelled  = $true
                 $installResult.Success    = $false
@@ -1319,8 +1634,8 @@ function Invoke-WinGetInstall {
         }
     }
 
-    # Fallback 3: Eger sessiz kurulum hatasi veriyorsa (--silent kaldir)
-    if ($exec.ExitCode -ne 0 -and ($exec.ExitCode -eq 1603 -or $combinedOutput -match '1603|failed with exit code 1603')) {
+    # Fallback 3: Eger sessiz kurulum hatasi veriyorsa (1603) --silent kaldir
+    if (-not $exec.Cancelled -and -not $exec.TimedOut -and $exec.ExitCode -ne 0 -and ($exec.ExitCode -eq 1603 -or $combinedOutput -match '1603|failed with exit code 1603')) {
         Update-InstallProgress -StatusText "Sessiz mod kaldirilarak tekrar deneniyor..." -SpinnerFrame 4 `
             -MessageText "$dispName sessiz kurulumda hata verdi, standart mod deneniyor..."
         Write-LogWarn "$dispName sessiz kurulumda hata verdi (1603), --silent olmadan deneniyor..."
@@ -1328,7 +1643,8 @@ function Invoke-WinGetInstall {
         if ($fallbackArgs3) {
             $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $fallbackArgs3 `
                 -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
-                -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail
+                -BulkTotal $BulkTotal -BulkCompleted $BulkCompleted -BulkSuccess $BulkSuccess -BulkFail $BulkFail `
+                -TimeoutSeconds $TimeoutSeconds
             if ($exec.Cancelled) {
                 $installResult.Cancelled  = $true
                 $installResult.Success    = $false
@@ -1352,14 +1668,29 @@ function Invoke-WinGetInstall {
 
     $endTime = Get-Date
     $installResult.Duration = [int]($endTime - $startTime).TotalSeconds
+
+    # Zaten kurulu / guncelleme gerekmiyor kodlarini basarili (atlandi) olarak isle
+    if ($installResult.ExitCode -in @(-1978335189, -1978335135, -1978335153)) {
+        $skipMsg = if ($script:WinGetExitCodes.ContainsKey($installResult.ExitCode)) { $script:WinGetExitCodes[$installResult.ExitCode] } else { "Zaten kurulu / guncel" }
+        $installResult.Success    = $true
+        $installResult.Skipped    = $true
+        $installResult.SkipReason = $skipMsg
+        Update-InstallProgress -StatusText "ZATEN KURULU / GUNCEL" -SpinnerFrame 0 -MessageText "$dispName : $skipMsg"
+        Write-LogInfo "$dispName atlandi ($($installResult.ExitCode)): $skipMsg"
+        Write-InstallLog -App $App -StartTime $startTime -EndTime $endTime `
+            -ExitCode $installResult.ExitCode -StdOut $installResult.StdOut `
+            -StdErr "" -Success $true -SkipReason $skipMsg
+        Start-Sleep -Milliseconds 300
+        return $installResult
+    }
+
     $installResult.Success  = ($installResult.ExitCode -eq 0 -or $installResult.ExitCode -eq 3010)
 
     # Asama 4: Kurulum Sonrasi Dogrulama
     if ($installResult.Success) {
         Update-InstallProgress -StatusText "Kurulum dogrulaniyor..." -SpinnerFrame 0 `
             -MessageText "$dispName kurulumu dogrulaniyor..."
-        # WinGet veritabaninin guncellenmesi icin yeterli bekleme
-        Start-Sleep -Seconds 3
+        Start-Sleep -Seconds 1
 
         $verify = Test-AppInstalled -Package $App
         # Ilk denemede bulunamazsa tekrar dene (WinGet index gecikmesi)
@@ -1388,8 +1719,10 @@ function Invoke-WinGetInstall {
         }
     } else {
         $errDetail = ""
-        if ($exec.ExitCode -eq -1978335189 -or $combinedOutput -match 'privilege is not held|yetki|access is denied|0x80070005') {
-            $errDetail = "Yonetici yetkisi gerekiyor! (AAU_Admin.cmd kullanin)"
+        if ($exec.ExitCode -eq -1978335207 -or $combinedOutput -match 'privilege is not held|access is denied|0x80070005') {
+            $errDetail = "Yonetici (Administrator) yetkisi gerekiyor!"
+        } elseif ($exec.ExitCode -eq -1978335146) {
+            $errDetail = "Yukleyici yonetici (elevated) modda calismayi reddediyor (normal modda deneyin)"
         } elseif ($script:WinGetExitCodes.ContainsKey($exec.ExitCode)) {
             $errDetail = $script:WinGetExitCodes[$exec.ExitCode]
         } elseif ($exec.StdErr) {
@@ -1452,6 +1785,16 @@ function Invoke-BulkInstall {
 
     Write-LogInfo "Toplu kurulum baslatildi ($totalCount program). Oturum: $($script:CurrentSessionId)"
 
+    # Toplu kurulum oncesi WinGet paket kaynaklarini 1 kez yenile ve kurulu program snapshot'i al
+    # (Her program icin tekrar tekrar 'winget list' calistirmaktan kaynaklanan agir beklemeyi ortadan kaldirir)
+    Write-Host ""
+    Write-Host "  [*] WinGet paket kaynaklari yenileniyor (maks 25 sn)..." -ForegroundColor Cyan
+    $null = Invoke-WinGetCapturedCommand -Arguments @('source', 'update', '--disable-interactivity') -TimeoutSeconds 25
+    Write-Host "  [*] Kurulu programlar tek seferde taraniyor..." -ForegroundColor Cyan
+    $installedSnapshot = Get-WinGetInstalledSnapshot -TimeoutSeconds 30
+    Write-Host "  [OK] Toplu kurulum hazir ($($installedSnapshot.Count) paket tarandi)." -ForegroundColor Green
+    Start-Sleep -Milliseconds 300
+
     for ($i = 0; $i -lt $Apps.Count; $i++) {
         $app = $Apps[$i]
 
@@ -1477,7 +1820,9 @@ function Invoke-BulkInstall {
             -BulkTotal $totalCount `
             -BulkCompleted $completed `
             -BulkSuccess $successCount `
-            -BulkFail $failCount
+            -BulkFail $failCount `
+            -InstalledSnapshot $installedSnapshot `
+            -TimeoutSeconds 480
 
         if ($result.Cancelled) {
             $cancelCount++
@@ -2813,6 +3158,8 @@ Export-ModuleMember -Function @(
     'Test-InternetConnection',
     'Test-WinGetReady',
     'Show-WinGetReadinessError',
+    'Invoke-WinGetCapturedCommand',
+    'Get-WinGetInstalledSnapshot',
     'Test-AppInstalled',
     'Build-WinGetCommand',
     'Write-InstallLog',
