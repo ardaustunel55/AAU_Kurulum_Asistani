@@ -757,6 +757,68 @@ $bulkOptOk = ($wiContent -match "'source',\s*'update',\s*'--disable-interactivit
              ($wiContent -match '-InstalledSnapshot\s+\$installedSnapshot')
 Assert-Test -Name "76. Invoke-BulkInstall tek seferlik kaynak yenileme ve snapshot kullanimi" -Condition $bulkOptOk
 
+# ----------------------------------------------------------------------------
+# GRUP 11: KATALOG WINGET UYUMLULUK VE PROFIL BUTUNLUK TESTLERI
+# ----------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- GRUP 11: Katalog WinGet Uyumluluk, Steam ve Profil Butunluk Testleri ---" -ForegroundColor Yellow
+
+# Test 77: Steam ve duzeltilen x86/user/any uygulamalarin apps.json uyumlulugu
+$expectedCatalogFixes = @{
+    "Valve.Steam"                     = @{ Arch = "x86"; Scope = "machine" }
+    "Ubisoft.Connect"                 = @{ Arch = "x86"; Scope = "machine" }
+    "CPUID.HWMonitor"                 = @{ Arch = "x86"; Scope = "machine" }
+    "Malwarebytes.AdwCleaner"         = @{ Arch = "x86"; Scope = "machine" }
+    "Greenshot.Greenshot"             = @{ Arch = "x86"; Scope = "machine" }
+    "AnyDesk.AnyDesk"                 = @{ Arch = "x86"; Scope = "machine" }
+    "WinSCP.WinSCP"                   = @{ Arch = "x86"; Scope = "machine" }
+    "RevoUninstaller.RevoUninstaller" = @{ Arch = "x86"; Scope = "machine" }
+    "Yandex.Browser"                  = @{ Arch = "x64"; Scope = "user" }
+    "Kingsoft.WPSOffice"              = @{ Arch = "x86"; Scope = "user" }
+    "Audacity.Audacity"               = @{ Arch = "x64"; Scope = "any" }
+}
+$catalogFixFailures = @()
+foreach ($fid in $expectedCatalogFixes.Keys) {
+    $fapp = $allApps | Where-Object { $_.Id -eq $fid } | Select-Object -First 1
+    $exp  = $expectedCatalogFixes[$fid]
+    if (-not $fapp -or $fapp.Architecture -ne $exp.Arch -or $fapp.Scope -ne $exp.Scope) {
+        $catalogFixFailures += "$fid (Beklenen=$($exp.Arch)/$($exp.Scope), Gercek=$($fapp.Architecture)/$($fapp.Scope))"
+    }
+}
+Assert-Test -Name "77. Steam ve 11 uygulamanin apps.json mimari/kapsam duzeltmeleri" -Condition ($catalogFixFailures.Count -eq 0) -Details $(if ($catalogFixFailures.Count -gt 0) { $catalogFixFailures -join "; " } else { "11/11 kayit dogrulandi." })
+
+# Test 78: Valve.Steam canli WinGet manifest dogrulamasi (x86 + machine basarili olmali)
+$steamOut = (& winget.exe show --id Valve.Steam --exact --source winget --architecture x86 --scope machine --accept-source-agreements --disable-interactivity 2>&1 | Out-String)
+$steamManifestOk = ($LASTEXITCODE -eq 0) -and ($steamOut -match 'Found Steam') -and ($steamOut -notmatch 'No applicable installer found')
+$steamCmd = Build-WinGetCommand -App ($allApps | Where-Object { $_.Id -eq "Valve.Steam" } | Select-Object -First 1) -Action "install"
+$steamCmdOk = ($steamCmd -contains "Valve.Steam") -and ($steamCmd -contains "--exact") -and ($steamCmd -contains "--architecture") -and ($steamCmd -contains "x86") -and ($steamCmd -notcontains "x64")
+Assert-Test -Name "78. Valve.Steam canli WinGet manifest ve Build-WinGetCommand dogrulamasi" -Condition ($steamManifestOk -and $steamCmdOk)
+
+# Test 79: Audacity Scope='any' ve Build-WinGetCommand --scope atlama davranisi
+$audApp = $allApps | Where-Object { $_.Id -eq "Audacity.Audacity" } | Select-Object -First 1
+$audCmd = Build-WinGetCommand -App $audApp -Action "install"
+$audCmdOk = ($audCmd -contains "Audacity.Audacity") -and ($audCmd -notcontains "--scope") -and ($audCmd -contains "x64")
+Assert-Test -Name "79. Scope='any' paketlerde --scope argumaninin eklenmemesi (Audacity)" -Condition $audCmdOk
+
+# Test 80: Fallback --exact korumasi ve non-elevated (-1978335146) isleyicisi
+$nonElevOk = ($null -ne (Get-Command "Invoke-NonElevatedWinGetProcess" -ErrorAction SilentlyContinue)) -and
+             ($wiContent -match 'Build-WinGetCommand -App \$App -Action \$Action -NoArch -NoScope\b') -and
+             ($wiContent -match '-1978335146')
+Assert-Test -Name "80. Fallback --exact korumasi ve non-elevated (-1978335146) destegi" -Condition $nonElevOk
+
+# Test 81: Tum profillerin apps.json ile %100 referans butunlugu
+$profJson = Read-ProfilesJson
+$catalogIdSet = @($allApps | ForEach-Object { $_.Id })
+$missingProfRefs = @()
+foreach ($pr in $profJson.profiles) {
+    foreach ($aid in $pr.applications) {
+        if ($aid -notin $catalogIdSet) {
+            $missingProfRefs += "$($pr.id):$aid"
+        }
+    }
+}
+Assert-Test -Name "81. Tum profillerin apps.json ile %100 kimlik uyumu" -Condition ($missingProfRefs.Count -eq 0) -Details "Kontrol edilen profil sayisi: $($profJson.profiles.Count)"
+
 Write-Host ""
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "TEST SONUCU: $testsPassed BASARILI / $testsFailed BASARISIZ (Toplam $($testsPassed + $testsFailed) Senaryo)" -ForegroundColor $(if ($testsFailed -eq 0) { "Green" } else { "Red" })

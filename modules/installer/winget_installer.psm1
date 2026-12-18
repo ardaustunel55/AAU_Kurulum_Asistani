@@ -296,6 +296,108 @@ function Test-WinGetReady {
 }
 
 # ============================================================================
+# HELPER: INVOKE-NONELEVATEDWINGETPROCESS (Yonetici iznini reddeden paketler icin)
+# ============================================================================
+function Invoke-NonElevatedWinGetProcess {
+    param(
+        [Parameter(Mandatory)] [string]$WingetExe,
+        [Parameter(Mandatory)] [string[]]$Arguments,
+        [string]$AppName = "",
+        [int]$TimeoutSeconds = 480
+    )
+
+    $result = @{
+        ExitCode  = -1
+        StdOut    = ""
+        StdErr    = ""
+        Cancelled = $false
+        TimedOut  = $false
+    }
+
+    $runasExe = (Get-Command "runas.exe" -ErrorAction SilentlyContinue).Source
+    if (-not $runasExe) {
+        $result.ExitCode = -1978335146
+        $result.StdErr   = "runas.exe bulunamadi."
+        return $result
+    }
+
+    $tempLogPath = Join-Path $env:TEMP ("AAU_WinGet_User_" + [guid]::NewGuid().ToString("N") + ".log")
+    $rcFile      = Join-Path $env:TEMP ("AAU_WinGet_RC_" + [guid]::NewGuid().ToString("N") + ".txt")
+    $proc = $null
+
+    try {
+        $runArgs = @($Arguments)
+        if ($runArgs.Count -gt 0 -and $runArgs[0] -in @('install', 'upgrade') -and ($runArgs -notcontains '--log') -and ($runArgs -notcontains '-o')) {
+            $runArgs += '--log'
+            $runArgs += $tempLogPath
+        }
+
+        $escapedArgs = ($runArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+        $escapedExe  = $WingetExe -replace "'", "''"
+        $escapedRc   = $rcFile -replace "'", "''"
+        $psCode = "& { `$a = @($escapedArgs); & '$escapedExe' @a *> `$null; [System.IO.File]::WriteAllText('$escapedRc', `"`$LASTEXITCODE`") }"
+        $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psCode))
+
+        Write-LogInfo "WinGet standart kullanici (non-elevated) modunda baslatiliyor: $AppName"
+        Write-Host ""
+        Write-Host "  [*] Yukleyici yonetici yetkisini reddetti; standart kullanici yetkisiyle kuruluyor..." -ForegroundColor Cyan
+
+        $runasArgs = "/trustlevel:0x20000 `"powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $b64`""
+        $proc = Start-Process -FilePath $runasExe -ArgumentList $runasArgs -NoNewWindow -PassThru -ErrorAction Stop
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($proc -and -not $proc.HasExited) {
+            if ($TimeoutSeconds -gt 0 -and $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $result.TimedOut = $true
+                $result.ExitCode = -98
+                $result.StdErr   = "Zaman asimi ($TimeoutSeconds sn): standart kullanici WinGet islemi yanit vermedi."
+                Stop-ProcessTree -ProcessId $proc.Id -ProcessName $AppName
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        $sw.Stop()
+
+        if (-not $result.TimedOut) {
+            try { $proc.WaitForExit() } catch {}
+            if (Test-Path -LiteralPath $rcFile) {
+                $rcText = ([System.IO.File]::ReadAllText($rcFile)).Trim()
+                $parsedRc = 0
+                if ([int]::TryParse($rcText, [ref]$parsedRc)) {
+                    $result.ExitCode = $parsedRc
+                } else {
+                    $result.ExitCode = -1
+                }
+            } else {
+                $result.ExitCode = -1978335146
+                $result.StdErr   = "Standart kullanici kurulum sonucu alinamadi."
+            }
+            $result.StdOut = "WinGet standart kullanici kurulumu (Kod: $($result.ExitCode))"
+        }
+
+        if ($tempLogPath -and (Test-Path -LiteralPath $tempLogPath)) {
+            try {
+                $logTail = @(Get-Content -LiteralPath $tempLogPath -Encoding UTF8 -Tail 30 -ErrorAction SilentlyContinue)
+                if ($logTail.Count -gt 0 -and $result.ExitCode -ne 0 -and -not $result.TimedOut) {
+                    $result.StdOut = ($logTail -join "`n").Trim()
+                    $errLine = $logTail | Where-Object { $_ -match 'ERROR|FAIL|1603|No applicable|No package|access is denied|hash' } | Select-Object -Last 1
+                    if ($errLine) { $result.StdErr = $errLine.Trim() }
+                }
+            } catch {}
+        }
+    } catch {
+        $result.ExitCode = -99
+        $result.StdErr   = $_.Exception.Message
+        Write-LogWarn "Standart kullanici WinGet istisnasi: $($_.Exception.Message)"
+    } finally {
+        if (Test-Path -LiteralPath $tempLogPath) { Remove-Item -LiteralPath $tempLogPath -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $rcFile) { Remove-Item -LiteralPath $rcFile -Force -ErrorAction SilentlyContinue }
+    }
+
+    return $result
+}
+
+# ============================================================================
 # SHOW-WINGETREADINESSERROR
 # ============================================================================
 function Show-WinGetReadinessError {
@@ -679,6 +781,108 @@ function Test-AppInstalled {
 }
 
 # ============================================================================
+# HELPER: INVOKE-NONELEVATEDWINGETPROCESS (Yonetici iznini reddeden paketler icin)
+# ============================================================================
+function Invoke-NonElevatedWinGetProcess {
+    param(
+        [Parameter(Mandatory)] [string]$WingetExe,
+        [Parameter(Mandatory)] [string[]]$Arguments,
+        [string]$AppName = "",
+        [int]$TimeoutSeconds = 480
+    )
+
+    $result = @{
+        ExitCode  = -1
+        StdOut    = ""
+        StdErr    = ""
+        Cancelled = $false
+        TimedOut  = $false
+    }
+
+    $runasExe = (Get-Command "runas.exe" -ErrorAction SilentlyContinue).Source
+    if (-not $runasExe) {
+        $result.ExitCode = -1978335146
+        $result.StdErr   = "runas.exe bulunamadi."
+        return $result
+    }
+
+    $tempLogPath = Join-Path $env:TEMP ("AAU_WinGet_User_" + [guid]::NewGuid().ToString("N") + ".log")
+    $rcFile      = Join-Path $env:TEMP ("AAU_WinGet_RC_" + [guid]::NewGuid().ToString("N") + ".txt")
+    $proc = $null
+
+    try {
+        $runArgs = @($Arguments)
+        if ($runArgs.Count -gt 0 -and $runArgs[0] -in @('install', 'upgrade') -and ($runArgs -notcontains '--log') -and ($runArgs -notcontains '-o')) {
+            $runArgs += '--log'
+            $runArgs += $tempLogPath
+        }
+
+        $escapedArgs = ($runArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+        $escapedExe  = $WingetExe -replace "'", "''"
+        $escapedRc   = $rcFile -replace "'", "''"
+        $psCode = "& { `$a = @($escapedArgs); & '$escapedExe' @a *> `$null; [System.IO.File]::WriteAllText('$escapedRc', `"`$LASTEXITCODE`") }"
+        $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psCode))
+
+        Write-LogInfo "WinGet standart kullanici (non-elevated) modunda baslatiliyor: $AppName"
+        Write-Host ""
+        Write-Host "  [*] Yukleyici yonetici yetkisini reddetti; standart kullanici yetkisiyle kuruluyor..." -ForegroundColor Cyan
+
+        $runasArgs = "/trustlevel:0x20000 `"powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $b64`""
+        $proc = Start-Process -FilePath $runasExe -ArgumentList $runasArgs -NoNewWindow -PassThru -ErrorAction Stop
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($proc -and -not $proc.HasExited) {
+            if ($TimeoutSeconds -gt 0 -and $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $result.TimedOut = $true
+                $result.ExitCode = -98
+                $result.StdErr   = "Zaman asimi ($TimeoutSeconds sn): standart kullanici WinGet islemi yanit vermedi."
+                Stop-ProcessTree -ProcessId $proc.Id -ProcessName $AppName
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        $sw.Stop()
+
+        if (-not $result.TimedOut) {
+            try { $proc.WaitForExit() } catch {}
+            if (Test-Path -LiteralPath $rcFile) {
+                $rcText = ([System.IO.File]::ReadAllText($rcFile)).Trim()
+                $parsedRc = 0
+                if ([int]::TryParse($rcText, [ref]$parsedRc)) {
+                    $result.ExitCode = $parsedRc
+                } else {
+                    $result.ExitCode = -1
+                }
+            } else {
+                $result.ExitCode = -1978335146
+                $result.StdErr   = "Standart kullanici kurulum sonucu alinamadi."
+            }
+            $result.StdOut = "WinGet standart kullanici kurulumu (Kod: $($result.ExitCode))"
+        }
+
+        if ($tempLogPath -and (Test-Path -LiteralPath $tempLogPath)) {
+            try {
+                $logTail = @(Get-Content -LiteralPath $tempLogPath -Encoding UTF8 -Tail 30 -ErrorAction SilentlyContinue)
+                if ($logTail.Count -gt 0 -and $result.ExitCode -ne 0 -and -not $result.TimedOut) {
+                    $result.StdOut = ($logTail -join "`n").Trim()
+                    $errLine = $logTail | Where-Object { $_ -match 'ERROR|FAIL|1603|No applicable|No package|access is denied|hash' } | Select-Object -Last 1
+                    if ($errLine) { $result.StdErr = $errLine.Trim() }
+                }
+            } catch {}
+        }
+    } catch {
+        $result.ExitCode = -99
+        $result.StdErr   = $_.Exception.Message
+        Write-LogWarn "Standart kullanici WinGet istisnasi: $($_.Exception.Message)"
+    } finally {
+        if (Test-Path -LiteralPath $tempLogPath) { Remove-Item -LiteralPath $tempLogPath -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $rcFile) { Remove-Item -LiteralPath $rcFile -Force -ErrorAction SilentlyContinue }
+    }
+
+    return $result
+}
+
+# ============================================================================
 # BUILD-WINGETCOMMAND
 # ============================================================================
 function Build-WinGetCommand {
@@ -770,7 +974,7 @@ function Build-WinGetCommand {
         $installArgs += $arch
     }
 
-    # 4. Kapsam (Scope) Cozumleme
+    # 4. Kapsam (Scope) Cozumleme ('any' ise --scope eklenmez)
     $scope = if ($App.Scope) { "$($App.Scope)".Trim().ToLower() }
              elseif ($App.scope) { "$($App.scope)".Trim().ToLower() }
              else { "" }
@@ -781,7 +985,7 @@ function Build-WinGetCommand {
         $isAdmin = $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch {}
 
-    if (-not $NoScope -and $src -ne 'msstore') {
+    if (-not $NoScope -and $src -ne 'msstore' -and $scope -ne 'any') {
         if ($scope -eq 'user') {
             $installArgs += '--scope'
             $installArgs += 'user'
@@ -1263,6 +1467,108 @@ function Invoke-SingleWinGetProcess {
 }
 
 # ============================================================================
+# HELPER: INVOKE-NONELEVATEDWINGETPROCESS (Yonetici iznini reddeden paketler icin)
+# ============================================================================
+function Invoke-NonElevatedWinGetProcess {
+    param(
+        [Parameter(Mandatory)] [string]$WingetExe,
+        [Parameter(Mandatory)] [string[]]$Arguments,
+        [string]$AppName = "",
+        [int]$TimeoutSeconds = 480
+    )
+
+    $result = @{
+        ExitCode  = -1
+        StdOut    = ""
+        StdErr    = ""
+        Cancelled = $false
+        TimedOut  = $false
+    }
+
+    $runasExe = (Get-Command "runas.exe" -ErrorAction SilentlyContinue).Source
+    if (-not $runasExe) {
+        $result.ExitCode = -1978335146
+        $result.StdErr   = "runas.exe bulunamadi."
+        return $result
+    }
+
+    $tempLogPath = Join-Path $env:TEMP ("AAU_WinGet_User_" + [guid]::NewGuid().ToString("N") + ".log")
+    $rcFile      = Join-Path $env:TEMP ("AAU_WinGet_RC_" + [guid]::NewGuid().ToString("N") + ".txt")
+    $proc = $null
+
+    try {
+        $runArgs = @($Arguments)
+        if ($runArgs.Count -gt 0 -and $runArgs[0] -in @('install', 'upgrade') -and ($runArgs -notcontains '--log') -and ($runArgs -notcontains '-o')) {
+            $runArgs += '--log'
+            $runArgs += $tempLogPath
+        }
+
+        $escapedArgs = ($runArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+        $escapedExe  = $WingetExe -replace "'", "''"
+        $escapedRc   = $rcFile -replace "'", "''"
+        $psCode = "& { `$a = @($escapedArgs); & '$escapedExe' @a *> `$null; [System.IO.File]::WriteAllText('$escapedRc', `"`$LASTEXITCODE`") }"
+        $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psCode))
+
+        Write-LogInfo "WinGet standart kullanici (non-elevated) modunda baslatiliyor: $AppName"
+        Write-Host ""
+        Write-Host "  [*] Yukleyici yonetici yetkisini reddetti; standart kullanici yetkisiyle kuruluyor..." -ForegroundColor Cyan
+
+        $runasArgs = "/trustlevel:0x20000 `"powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $b64`""
+        $proc = Start-Process -FilePath $runasExe -ArgumentList $runasArgs -NoNewWindow -PassThru -ErrorAction Stop
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($proc -and -not $proc.HasExited) {
+            if ($TimeoutSeconds -gt 0 -and $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $result.TimedOut = $true
+                $result.ExitCode = -98
+                $result.StdErr   = "Zaman asimi ($TimeoutSeconds sn): standart kullanici WinGet islemi yanit vermedi."
+                Stop-ProcessTree -ProcessId $proc.Id -ProcessName $AppName
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        $sw.Stop()
+
+        if (-not $result.TimedOut) {
+            try { $proc.WaitForExit() } catch {}
+            if (Test-Path -LiteralPath $rcFile) {
+                $rcText = ([System.IO.File]::ReadAllText($rcFile)).Trim()
+                $parsedRc = 0
+                if ([int]::TryParse($rcText, [ref]$parsedRc)) {
+                    $result.ExitCode = $parsedRc
+                } else {
+                    $result.ExitCode = -1
+                }
+            } else {
+                $result.ExitCode = -1978335146
+                $result.StdErr   = "Standart kullanici kurulum sonucu alinamadi."
+            }
+            $result.StdOut = "WinGet standart kullanici kurulumu (Kod: $($result.ExitCode))"
+        }
+
+        if ($tempLogPath -and (Test-Path -LiteralPath $tempLogPath)) {
+            try {
+                $logTail = @(Get-Content -LiteralPath $tempLogPath -Encoding UTF8 -Tail 30 -ErrorAction SilentlyContinue)
+                if ($logTail.Count -gt 0 -and $result.ExitCode -ne 0 -and -not $result.TimedOut) {
+                    $result.StdOut = ($logTail -join "`n").Trim()
+                    $errLine = $logTail | Where-Object { $_ -match 'ERROR|FAIL|1603|No applicable|No package|access is denied|hash' } | Select-Object -Last 1
+                    if ($errLine) { $result.StdErr = $errLine.Trim() }
+                }
+            } catch {}
+        }
+    } catch {
+        $result.ExitCode = -99
+        $result.StdErr   = $_.Exception.Message
+        Write-LogWarn "Standart kullanici WinGet istisnasi: $($_.Exception.Message)"
+    } finally {
+        if (Test-Path -LiteralPath $tempLogPath) { Remove-Item -LiteralPath $tempLogPath -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $rcFile) { Remove-Item -LiteralPath $rcFile -Force -ErrorAction SilentlyContinue }
+    }
+
+    return $result
+}
+
+# ============================================================================
 # INVOKE-DIRECTURLINSTALL (Dogrudan URL'den Indirip Kurma Motoru - Office vb.)
 # ============================================================================
 function Invoke-DirectUrlInstall {
@@ -1606,12 +1912,13 @@ function Invoke-WinGetInstall {
         }
     }
 
-    # Fallback 2: Eger uygun yukleyici bulunamadiysa (NO_APPLICABLE_INSTALLER = -1978335216) mimari/kapsam serbest birak
+    # Fallback 2: Eger uygun yukleyici bulunamadiysa (NO_APPLICABLE_INSTALLER = -1978335216)
+    # Oncelikle --exact korunarak mimari/kapsam kisitlamasi kaldirilir (MULTIPLE_APPLICATIONS_FOUND riskini onler)
     if (-not $exec.Cancelled -and -not $exec.TimedOut -and $exec.ExitCode -ne 0 -and ($exec.ExitCode -eq -1978335216 -or $combinedOutput -match 'No applicable installer|uygun yukleyici bulunamadi')) {
         Update-InstallProgress -StatusText "Uygun yukleyici araniyor (mimari/kapsam serbest)..." -SpinnerFrame 3 `
             -MessageText "$dispName icin mimari/kapsam kisitlamasi kaldirilarak deneniyor..."
         Write-LogWarn "$dispName icin mimari/kapsam kisitlamasi kaldirilarak deneniyor (-1978335216)..."
-        $fallbackArgs2 = Build-WinGetCommand -App $App -Action $Action -NoExact -NoArch -NoScope
+        $fallbackArgs2 = Build-WinGetCommand -App $App -Action $Action -NoArch -NoScope
         if ($fallbackArgs2) {
             $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $fallbackArgs2 `
                 -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
@@ -1634,12 +1941,30 @@ function Invoke-WinGetInstall {
         }
     }
 
+    # Fallback 2B: Yukleyici yonetici (elevated) yetkisini reddediyorsa (-1978335146, or. Spotify)
+    # standart kullanici (non-elevated) yetkisiyle tekrar dene
+    if (-not $exec.Cancelled -and -not $exec.TimedOut -and $exec.ExitCode -eq -1978335146) {
+        $isElevatedNow = $false
+        try {
+            $wp = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            $isElevatedNow = $wp.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch {}
+        if ($isElevatedNow) {
+            $nonElevArgs = Build-WinGetCommand -App $App -Action $Action
+            if ($nonElevArgs) {
+                $exec = Invoke-NonElevatedWinGetProcess -WingetExe $wingetExe -Arguments $nonElevArgs `
+                    -AppName $dispName -TimeoutSeconds $TimeoutSeconds
+                $combinedOutput = "$($exec.StdOut)`n$($exec.StdErr)"
+            }
+        }
+    }
+
     # Fallback 3: Eger sessiz kurulum hatasi veriyorsa (1603) --silent kaldir
     if (-not $exec.Cancelled -and -not $exec.TimedOut -and $exec.ExitCode -ne 0 -and ($exec.ExitCode -eq 1603 -or $combinedOutput -match '1603|failed with exit code 1603')) {
         Update-InstallProgress -StatusText "Sessiz mod kaldirilarak tekrar deneniyor..." -SpinnerFrame 4 `
             -MessageText "$dispName sessiz kurulumda hata verdi, standart mod deneniyor..."
         Write-LogWarn "$dispName sessiz kurulumda hata verdi (1603), --silent olmadan deneniyor..."
-        $fallbackArgs3 = Build-WinGetCommand -App $App -Action $Action -NoExact -NoArch -NoScope -NoSilent
+        $fallbackArgs3 = Build-WinGetCommand -App $App -Action $Action -NoArch -NoScope -NoSilent
         if ($fallbackArgs3) {
             $exec = Invoke-SingleWinGetProcess -WingetExe $wingetExe -Arguments $fallbackArgs3 `
                 -AppName $dispName -Action $Action -IsBulkMode $IsBulkMode `
@@ -3160,6 +3485,7 @@ Export-ModuleMember -Function @(
     'Show-WinGetReadinessError',
     'Invoke-WinGetCapturedCommand',
     'Get-WinGetInstalledSnapshot',
+    'Invoke-NonElevatedWinGetProcess',
     'Test-AppInstalled',
     'Build-WinGetCommand',
     'Write-InstallLog',

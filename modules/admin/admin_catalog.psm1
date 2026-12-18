@@ -440,7 +440,7 @@ function Invoke-AddApplication {
                 Write-Host ("=" * 60) -ForegroundColor Magenta
                 Write-Host "  [B]=Onceki Adim | [0]=Iptal" -ForegroundColor DarkCyan
                 Write-Host ""
-                $scopes = @("machine", "user")
+                $scopes = @("machine", "user", "any")
                 $i = 1
                 foreach ($s in $scopes) {
                     $marker = if ($s -eq $wizard.Scope) { " <-- mevcut" } else { "" }
@@ -448,17 +448,17 @@ function Invoke-AddApplication {
                     $i++
                 }
                 Write-Host ""
-                Write-Host "  Secim [1-2]: " -ForegroundColor Yellow -NoNewline
+                Write-Host "  Secim [1-3]: " -ForegroundColor Yellow -NoNewline
                 $val = Read-Host
                 if ($val -eq "0") { Write-Host "  Ekleme iptal edildi." -ForegroundColor Red; return }
                 if ($val -eq "B" -or $val -eq "b") { $step--; continue }
                 if ($val -eq "") { $step++; continue }
                 $num = 0
-                if ([int]::TryParse($val, [ref]$num) -and $num -ge 1 -and $num -le 2) {
+                if ([int]::TryParse($val, [ref]$num) -and $num -ge 1 -and $num -le 3) {
                     $wizard.Scope = $scopes[$num - 1]
                     $step++
                 } else {
-                    Write-Host "  [!] Gecersiz secim. 1 veya 2 girin." -ForegroundColor Red
+                    Write-Host "  [!] Gecersiz secim. 1 ile 3 arasinda girin." -ForegroundColor Red
                 }
             }
 
@@ -787,12 +787,12 @@ function Invoke-EditApplication {
                 } else { Write-Host "  [!] Gecersiz." -ForegroundColor Red; continue }
             }
             "Scope" {
-                $opts = @("machine", "user")
+                $opts = @("machine", "user", "any")
                 $i = 1; foreach ($o in $opts) { Write-Host "  [$i] $o"; $i++ }
-                Write-Host "  Secim [1-2]: " -ForegroundColor Yellow -NoNewline
+                Write-Host "  Secim [1-3]: " -ForegroundColor Yellow -NoNewline
                 $v = Read-Host
                 $n = 0
-                if ([int]::TryParse($v, [ref]$n) -and $n -ge 1 -and $n -le 2) {
+                if ([int]::TryParse($v, [ref]$n) -and $n -ge 1 -and $n -le 3) {
                     $newValue = $opts[$n - 1]
                 } else { Write-Host "  [!] Gecersiz." -ForegroundColor Red; continue }
             }
