@@ -35,4 +35,5 @@ AAU Kurulum Asistanı projesinde güvenliği ciddiye alıyoruz. Bu belge hangi s
 Bir güvenlik açığı tespit ederseniz lütfen herkese açık Issue açmak yerine depo sahibine doğrudan bildirin:
 
 - **GitHub:** https://github.com/ardaustunel55/AAU_Kurulum_Asistani/security/advisories/new
+- **Resmi Web Sitesi:** https://ardaustunel55.github.io/AAU_Web_Sitesi
 - Bildirimlerinizde lütfen etkilenen dosyayı, yeniden üretme adımlarını ve mümkünse önerilen çözümü paylaşın.

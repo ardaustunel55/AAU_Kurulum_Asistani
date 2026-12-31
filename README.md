@@ -10,6 +10,9 @@
 </p>
 
 <p align="center">
+  <a href="https://ardaustunel55.github.io/AAU_Web_Sitesi">
+    <img src="https://img.shields.io/badge/Web_Sitesi-AAU_Kurulum_Asistanı-0078D4?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Web Sitesi"/>
+  </a>
   <a href="https://github.com/ardaustunel55/AAU_Kurulum_Asistani">
     <img src="https://img.shields.io/badge/GitHub-Proje_Deposu-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub"/>
   </a>
@@ -24,6 +27,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ardaustunel55.github.io/AAU_Web_Sitesi">🌐 Web Sitesi</a> •
   <a href="#genel-bakis">Genel Bakış</a> •
   <a href="#ozellikler">Özellikler</a> •
   <a href="#kurulum">Kurulum</a> •
@@ -539,6 +543,9 @@ Projeye katkı sağlamak isteyenler için bazı fikirler:
         <sub><b>Ali Arda Üstünel</b></sub>
       </a>
       <br/>
+      <a href="https://ardaustunel55.github.io/AAU_Web_Sitesi" title="Resmi Web Sitesi">
+        <img src="https://img.shields.io/badge/Web_Sitesi-AAU-0078D4?style=flat-square&logo=googlechrome&logoColor=white" alt="Web Sitesi"/>
+      </a>
       <a href="https://github.com/ardaustunel55" title="GitHub">
         <img src="https://img.shields.io/badge/GitHub-ardaustunel55-181717?style=flat-square&logo=github" alt="GitHub"/>
       </a>
@@ -554,6 +561,7 @@ Projeye katkı sağlamak isteyenler için bazı fikirler:
 ## ⭐ Bizi Destekleyin
 
 Projeyi faydalı bulduysanız destek olmak için:
+- 🌐 Resmi web sitemizi ziyaret edip paylaşabilirsiniz: **[ardaustunel55.github.io/AAU_Web_Sitesi](https://ardaustunel55.github.io/AAU_Web_Sitesi)**
 - ⭐ GitHub üzerinden depoya **Star (Yıldız)** verebilirsiniz.
 - 📸 Yeni sürümler, ipuçları ve duyurular için resmi Instagram hesabımız **[@aaukurulumasistani](https://www.instagram.com/aaukurulumasistani)** üzerinden bizi takip edebilirsiniz!
 
@@ -564,6 +572,6 @@ Projeyi faydalı bulduysanız destek olmak için:
   <br/>
   <strong>AAU Kurulum Asistanı</strong><br/>
   <em>Windows uygulama kurulum sürecini daha düzenli ve erişilebilir hâle getirmek için.</em><br/><br/>
-  <sub>⭐ Projeyi beğendiyseniz yıldız vermeyi unutmayın!</sub><br/><br/>
+  <sub>🌐 <a href="https://ardaustunel55.github.io/AAU_Web_Sitesi">Resmi Web Sitesi</a> • ⭐ Projeyi beğendiyseniz yıldız vermeyi unutmayın!</sub><br/><br/>
   <sub>© 2026 Ali Arda Üstünel — Tüm hakları saklıdır.</sub>
 </p>
