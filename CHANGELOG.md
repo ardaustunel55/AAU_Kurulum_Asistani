@@ -4,6 +4,27 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenmektedir.
 
 ---
 
+## [2.1.0] - 2027-01-01
+
+### 🛡️ Güvenlik ve Kurulum Motoru
+- **Doğrudan URL (`direct_url`) Güvenliği:** `http://` bağlantıları engellendi (yalnızca `https://`), zaman aşımı (`180 sn`) ve boyut sınırı (`2 GB`), benzersiz geçici klasör (`GUID`) ve işlem sonrası otomatik `TEMP` temizliği eklendi.
+- **SHA-256 ve Authenticode Doğrulaması:** `Test-DownloadedFileSecurity` ile indirilen dosyaların SHA-256 özeti (tanımlıysa) ve dijital imza durumu kontrol ediliyor.
+- **Kaynak Güven Politikası:** `Get-InstallSourcePolicy` ile `winget`, `msstore` ve `direct_url` için ayrı doğrulama politikaları tanımlandı.
+- **Gerçek Kurulum Doğrulaması:** `direct_url` kurulumlarında yalnızca çıkış koduna güvenmek yerine `Test-AppInstalled` ile doğrulama yapılıyor.
+
+### 🔄 Güncelleme Sistemi (`Start-AAU.ps1`)
+- **Atomik Güncelleme ve Rollback:** Staging klasöründe tam modül doğrulaması, hata durumunda otomatik önceki sürüme dönüş ve artık dosya temizliği eklendi.
+- **Commit SHA Sabitleme:** Arşiv URL'si doğrudan alınan commit SHA'sına (`/archive/<SHA>.zip`) bağlandı.
+- **Veri Koruma:** `logs/`, `reports/`, `data/backups/` ve yerel yönetici dosyaları korunuyor; değişen veri dosyaları güncelleme öncesi yedekleniyor.
+
+### 🧩 Katalog, Başlatıcı, Test ve Dokümantasyon
+- **Katalog Şema Doğrulaması:** `Test-CatalogSchema` eklendi (tekrarlanan ID, geçersiz kategori, HTTPS dışı `direct_url`, eksik bilgi denetimi). **Mem Reduct** kaydının eksik açıklaması ve web sitesi tamamlandı.
+- **Başlatıcı (`AAU.cmd`):** Zorunlu modül bağımlılık kontrolü, tutarlı çıkış kodu aktarımı ve salt-okunur kullanım için `--no-admin` parametresi eklendi.
+- **Test & CI/CD:** `tests/security_and_schema.ps1`, Pester uyumlu `tests/AAU.Tests.ps1` ve `.github/workflows/ci.yml` eklendi.
+- **Güvenlik Politikası:** `SECURITY.md` oluşturuldu ve `README.md` güvenlik/sürüm bilgileri güncellendi (`2.1.0`).
+
+---
+
 ## [2.0.0] - 2026-11-27
 
 ### ✨ Yeni Özellikler

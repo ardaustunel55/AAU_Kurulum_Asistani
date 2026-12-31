@@ -1569,6 +1569,153 @@ function Invoke-NonElevatedWinGetProcess {
 }
 
 # ============================================================================
+# KAYNAK GUVEN POLITIKASI VE INDIRILEN DOSYA DOGRULAMA YARDIMCILARI
+# ============================================================================
+$script:DirectUrlTimeoutSec   = 180
+$script:DirectUrlMaxBytes     = 2GB
+
+function Get-InstallSourcePolicy {
+<#
+.SYNOPSIS
+    Kurulum kaynagina gore (winget, msstore, direct_url) guven politikasini dondurur.
+#>
+    param([string]$Source = "winget")
+
+    $src = if ($Source) { $Source.Trim().ToLowerInvariant() } else { "winget" }
+    switch ($src) {
+        'msstore' {
+            return @{
+                Source               = 'msstore'
+                TrustLevel           = 'High'
+                RequiresHttps        = $true
+                RequiresHashOrSig    = $false
+                ManagedVerification  = $true
+                Description          = 'Microsoft Store (platform tarafindan imzali ve yonetilen)'
+            }
+        }
+        'winget' {
+            return @{
+                Source               = 'winget'
+                TrustLevel           = 'High'
+                RequiresHttps        = $true
+                RequiresHashOrSig    = $false
+                ManagedVerification  = $true
+                Description          = 'WinGet Topluluk Deposu (manifest SHA-256 dogrulamali)'
+            }
+        }
+        'direct_url' {
+            return @{
+                Source               = 'direct_url'
+                TrustLevel           = 'Restricted'
+                RequiresHttps        = $true
+                RequiresHashOrSig    = $true
+                ManagedVerification  = $false
+                Description          = 'Dogrudan HTTPS URL (HTTPS, boyut siniri, SHA-256 ve Authenticode kontrolu zorunlu)'
+            }
+        }
+        default {
+            return @{
+                Source               = $src
+                TrustLevel           = 'Untrusted'
+                RequiresHttps        = $true
+                RequiresHashOrSig    = $true
+                ManagedVerification  = $false
+                Description          = 'Bilinmeyen kaynak'
+            }
+        }
+    }
+}
+
+function Test-DownloadedFileSecurity {
+<#
+.SYNOPSIS
+    Indirilen kurulum dosyasini SHA-256 (tanimliysa) ve Authenticode dijital
+    imzasi acisindan dogrular.
+.OUTPUTS
+    [hashtable] IsValid, HashChecked, HashMatch, SignatureStatus, Publisher, Reason
+#>
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string]$ExpectedSha256 = "",
+        [switch]$AllowUnsigned
+    )
+
+    $check = @{
+        IsValid         = $false
+        HashChecked     = $false
+        HashMatch       = $false
+        ActualSha256    = ""
+        SignatureStatus = "Unknown"
+        Publisher       = ""
+        Reason          = ""
+    }
+
+    if (-not (Test-Path -LiteralPath $FilePath)) {
+        $check.Reason = "Dogrulanacak dosya bulunamadi: $FilePath"
+        return $check
+    }
+
+    # 1. SHA-256 hesaplama ve (beklenen deger varsa) karsilastirma
+    try {
+        $hashObj = Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop
+        $check.ActualSha256 = "$($hashObj.Hash)".ToUpperInvariant()
+    } catch {
+        $check.Reason = "SHA-256 hesaplanamadi: $($_.Exception.Message)"
+        return $check
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $cleanExpected = ($ExpectedSha256 -replace '[^a-fA-F0-9]', '').ToUpperInvariant()
+        $check.HashChecked = $true
+        if ($cleanExpected.Length -ne 64) {
+            $check.Reason = "Katalogdaki SHA-256 degeri gecersiz uzunlukta."
+            return $check
+        }
+        if ($check.ActualSha256 -ne $cleanExpected) {
+            $check.Reason = "SHA-256 hash uyusmazligi! Beklenen: $cleanExpected | Bulunan: $($check.ActualSha256)"
+            return $check
+        }
+        $check.HashMatch = $true
+    }
+
+    # 2. Authenticode dijital imza dogrulamasi
+    try {
+        $sig = Get-AuthenticodeSignature -LiteralPath $FilePath -ErrorAction Stop
+        $check.SignatureStatus = "$($sig.Status)"
+        if ($sig.SignerCertificate) {
+            $check.Publisher = "$($sig.SignerCertificate.Subject)"
+        }
+
+        if ($sig.Status -eq [System.Management.Automation.SignatureStatus]::Valid) {
+            $check.IsValid = $true
+            $check.Reason  = "Dijital imza gecerli."
+            return $check
+        }
+
+        if ($sig.Status -eq [System.Management.Automation.SignatureStatus]::NotSigned) {
+            if ($check.HashMatch -or $AllowUnsigned) {
+                $check.IsValid = $true
+                $check.Reason  = if ($check.HashMatch) {
+                    "Dosya imzasiz ancak beklenen SHA-256 ile dogrulandi."
+                } else {
+                    "Dosya imzasiz (AllowUnsigned aktif)."
+                }
+                return $check
+            }
+            $check.Reason = "Indirilen dosya dijital olarak imzalanmamis ve SHA-256 dogrulamasi tanimli degil."
+            return $check
+        }
+
+        # HashMismatch, NotTrusted, UnknownError vb. -> kesinlikle reddet
+        $check.Reason = "Gecersiz veya guvenilmeyen dijital imza durumu: $($sig.Status) ($($sig.StatusMessage))"
+        return $check
+    } catch {
+        $check.Reason = "Authenticode imza kontrolu yapilamadi: $($_.Exception.Message)"
+        return $check
+    }
+}
+
+# ============================================================================
 # INVOKE-DIRECTURLINSTALL (Dogrudan URL'den Indirip Kurma Motoru - Office vb.)
 # ============================================================================
 function Invoke-DirectUrlInstall {
@@ -1579,7 +1726,9 @@ function Invoke-DirectUrlInstall {
         [int]$BulkTotal = 1,
         [int]$BulkCompleted = 0,
         [int]$BulkSuccess = 0,
-        [int]$BulkFail = 0
+        [int]$BulkFail = 0,
+        [int]$TimeoutSeconds = 0,
+        [long]$MaxBytes = 0
     )
 
     $installResult = @{
@@ -1593,47 +1742,102 @@ function Invoke-DirectUrlInstall {
         Verified        = $false
         VerifiedVersion = ""
         Action          = 'install'
+        SecurityChecked = $false
+        Sha256          = ""
+        SignatureStatus = ""
     }
 
     $dispName = if ($App.Name) { "$($App.Name)".Trim() } else { "Uygulama" }
     $dispId   = if ($App.Id) { "$($App.Id)".Trim() } elseif ($App.id) { "$($App.id)".Trim() } else { "direct_url" }
     $url      = if ($App.DownloadUrl) { "$($App.DownloadUrl)".Trim() } elseif ($App.download_url) { "$($App.download_url)".Trim() } else { "" }
+    $expectedHash = if ($App.Sha256) { "$($App.Sha256)".Trim() } elseif ($App.sha256) { "$($App.sha256)".Trim() } else { "" }
 
-    if (-not $url -or $url -notmatch '^https?://') {
-        $installResult.StdErr = "Gecersiz veya bos indirme baglantisi."
-        Update-InstallProgress -StatusText "HATA: Gecersiz indirme URL'si" -SpinnerFrame 0 -MessageText $installResult.StdErr
+    $effectiveTimeout = if ($TimeoutSeconds -gt 0) { $TimeoutSeconds } else { $script:DirectUrlTimeoutSec }
+    $effectiveMaxBytes = if ($MaxBytes -gt 0) { $MaxBytes } else { $script:DirectUrlMaxBytes }
+
+    # HTTPS zorunlulugu (HTTP kesinlikle reddedilir)
+    if (-not $url -or $url -notmatch '^https://') {
+        $installResult.StdErr = "Gecersiz veya guvensiz indirme baglantisi. Yalnizca HTTPS (https://) adreslerine izin verilir."
+        Update-InstallProgress -StatusText "HATA: Yalnizca HTTPS izinli" -SpinnerFrame 0 -MessageText $installResult.StdErr
+        Write-LogError "$dispName direct_url reddedildi (HTTPS degil): $url"
         Write-InstallLog -App $App -StartTime $StartTime -EndTime (Get-Date) -ExitCode -1 -StdErr $installResult.StdErr -Success $false
-        Start-Sleep -Seconds 2
+        if (-not $IsBulkMode) { Start-Sleep -Seconds 2 }
         return $installResult
     }
 
-    $fileName = if ($App.InstallerFileName) {
-        "$($App.InstallerFileName)".Trim()
+    # Benzersiz TEMP klasoru (eszamanli kurulumlarda isim cakismasini engeller)
+    $rawFileName = if ($App.InstallerFileName) {
+        [System.IO.Path]::GetFileName("$($App.InstallerFileName)".Trim())
     } else {
         ($dispId -replace '[^a-zA-Z0-9._-]', '_') + ".exe"
     }
-    $destPath = Join-Path $env:TEMP $fileName
+    if (-not $rawFileName) { $rawFileName = "installer.exe" }
+    $tempDir  = Join-Path $env:TEMP ("AAU_Direct_" + [guid]::NewGuid().ToString("N"))
+    $destPath = Join-Path $tempDir $rawFileName
 
     try {
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+
         Update-InstallProgress -StatusText "Yukleyici indiriliyor..." -SpinnerFrame 1 `
-            -ProgramPercent 15 -MessageText "$dispName kurulum dosyasi indiriliyor..."
-        Write-LogInfo "Dogrudan URL'den indiriliyor: $url -> $destPath"
+            -ProgramPercent 15 -MessageText "$dispName kurulum dosyasi HTTPS uzerinden indiriliyor..."
+        Write-LogInfo "Dogrudan HTTPS URL'den indiriliyor: $url -> $destPath (Timeout: ${effectiveTimeout}s, MaxBytes: $effectiveMaxBytes)"
 
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+        # Indirme oncesi boyut kontrolu (sunucu HEAD destekliyorsa)
+        try {
+            $headReq = [System.Net.HttpWebRequest]::Create($url)
+            $headReq.Method = "HEAD"
+            $headReq.Timeout = 10000
+            $headReq.AllowAutoRedirect = $true
+            $headResp = $headReq.GetResponse()
+            try {
+                if ($headResp.ContentLength -gt 0 -and $headResp.ContentLength -gt $effectiveMaxBytes) {
+                    throw "Indirme boyutu izin verilen siniri asiyor ($($headResp.ContentLength) > $effectiveMaxBytes bayt)."
+                }
+            } finally {
+                $headResp.Close()
+            }
+        } catch [System.Net.WebException] {
+            # HEAD desteklemeyen sunucular icin GET ile devam et; indirme sonrasi boyut yine kontrol edilir
+        }
+
         $prevProg = $ProgressPreference
         $ProgressPreference = 'SilentlyContinue'
         try {
-            Invoke-WebRequest -Uri $url -OutFile $destPath -UseBasicParsing -ErrorAction Stop
+            Invoke-WebRequest -Uri $url -OutFile $destPath -UseBasicParsing -TimeoutSec $effectiveTimeout -MaximumRedirection 5 -ErrorAction Stop
         } finally {
             $ProgressPreference = $prevProg
         }
 
-        if (-not (Test-Path $destPath) -or ((Get-Item $destPath).Length -le 0)) {
-            throw "Indirilen kurulum dosyasi bos veya olusturulamadi: $destPath"
+        if (-not (Test-Path -LiteralPath $destPath)) {
+            throw "Indirilen kurulum dosyasi olusturulamadi: $destPath"
         }
 
+        $fileLen = (Get-Item -LiteralPath $destPath).Length
+        if ($fileLen -le 0) {
+            throw "Indirilen kurulum dosyasi bos: $destPath"
+        }
+        if ($fileLen -gt $effectiveMaxBytes) {
+            throw "Indirilen dosya boyutu izin verilen siniri asiyor ($fileLen > $effectiveMaxBytes bayt)."
+        }
+
+        # Guvenlik dogrulamasi: SHA-256 (tanimliysa) + Authenticode dijital imza
+        Update-InstallProgress -StatusText "Guvenlik dogrulamasi yapiliyor..." -SpinnerFrame 2 `
+            -ProgramPercent 40 -MessageText "$rawFileName imza ve butunluk kontrolunden geciriliyor..."
+
+        $secCheck = Test-DownloadedFileSecurity -FilePath $destPath -ExpectedSha256 $expectedHash
+        $installResult.SecurityChecked = $true
+        $installResult.Sha256          = $secCheck.ActualSha256
+        $installResult.SignatureStatus = $secCheck.SignatureStatus
+
+        if (-not $secCheck.IsValid) {
+            throw "Guvenlik dogrulamasi basarisiz: $($secCheck.Reason)"
+        }
+        Write-LogSuccess "Guvenlik dogrulamasi gecti: $rawFileName | Imza: $($secCheck.SignatureStatus) | SHA256: $($secCheck.ActualSha256)"
+
         Update-InstallProgress -StatusText "Kurulum penceresi aciliyor..." -SpinnerFrame 2 `
-            -ProgramPercent 60 -MessageText "$fileName ekranda acildi! Kurulum penceresinden islemi takip edebilirsiniz."
+            -ProgramPercent 60 -MessageText "$rawFileName ekranda acildi! Kurulum penceresinden islemi takip edebilirsiniz."
         Write-LogInfo "Dogrudan kurulum dosyasi gorunur pencerede baslatiliyor: $destPath"
         Write-Host ""
         Write-Host "  [BILGI] $dispName kurulum penceresi acildi. Lutfen acilan pencere uzerinden kurulumu tamamlayin..." -ForegroundColor Green
@@ -1655,13 +1859,25 @@ function Invoke-DirectUrlInstall {
 
         $installResult.ExitCode = $exitCode
         $installResult.Success  = ($exitCode -eq 0 -or $exitCode -eq 3010)
-        $installResult.Verified = $installResult.Success
-        $installResult.StdOut   = "Direct URL kurulumu tamamlandi: $destPath (Kod: $exitCode)"
+        $installResult.StdOut   = "Direct URL kurulumu tamamlandi: $rawFileName (Kod: $exitCode)"
 
+        # Cikis kodu tek basina dogrulama degildir: gercek kurulum durumunu kontrol et
         if ($installResult.Success) {
-            Update-InstallProgress -StatusText "BASARILI" -SpinnerFrame 0 -ProgramPercent 100 `
-                -MessageText "$dispName kurulumu tamamlandi! (Kod: $exitCode)"
-            Write-LogSuccess "$dispName dogrudan URL uzerinden basariyla kuruldu (ExitCode: $exitCode)."
+            Update-InstallProgress -StatusText "Kurulum dogrulaniyor..." -SpinnerFrame 3 `
+                -ProgramPercent 90 -MessageText "$dispName kurulumu sistem uzerinde dogrulaniyor..."
+            $verify = Test-AppInstalled -Package $App
+            if ($verify -and $verify.IsInstalled) {
+                $installResult.Verified        = $true
+                $installResult.VerifiedVersion = "$($verify.InstalledVersion)"
+                Update-InstallProgress -StatusText "BASARILI (Dogrulandi)" -SpinnerFrame 0 -ProgramPercent 100 `
+                    -MessageText "$dispName kurulumu tamamlandi ve dogrulandi! (Kod: $exitCode)"
+                Write-LogSuccess "$dispName dogrudan URL ile kuruldu ve dogrulandi (ExitCode: $exitCode, Surum: $($installResult.VerifiedVersion))."
+            } else {
+                $installResult.Verified = $false
+                Update-InstallProgress -StatusText "TAMAMLANDI (Dogrulanamadi)" -SpinnerFrame 0 -ProgramPercent 100 `
+                    -MessageText "$dispName yukleyicisi kod $exitCode ile kapandi ancak kurulum henuz tespit edilemedi."
+                Write-LogWarn "$dispName yukleyicisi basarili kod dondurdu ($exitCode) ancak Test-AppInstalled dogrulayamadi."
+            }
         } else {
             $installResult.StdErr = "Kurulum dosyasi hata kodu ile kapandi: $exitCode"
             Update-InstallProgress -StatusText "BASARISIZ - Kod: $exitCode" -SpinnerFrame 0 `
@@ -1671,10 +1887,16 @@ function Invoke-DirectUrlInstall {
     } catch {
         $installResult.ExitCode = -99
         $installResult.Success  = $false
+        $installResult.Verified = $false
         $installResult.StdErr   = $_.Exception.Message
         Update-InstallProgress -StatusText "HATA: Indirme/Kurulum basarisiz" -SpinnerFrame 0 `
             -MessageText "$dispName hatasi: $($_.Exception.Message)"
         Write-LogError "$dispName direct_url hatasi: $($_.Exception.Message)"
+    } finally {
+        # Gecici indirilen kurulum dosyasini ve klasorunu temizle
+        if ($tempDir -and (Test-Path -LiteralPath $tempDir)) {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
     $endTime = Get-Date
@@ -3494,6 +3716,9 @@ Export-ModuleMember -Function @(
     'Format-MarqueeBar',
     'Show-InstallScreen',
     'Update-InstallProgress',
+    'Get-InstallSourcePolicy',
+    'Test-DownloadedFileSecurity',
+    'Invoke-DirectUrlInstall',
     'Invoke-WinGetInstall',
     'Invoke-BulkInstall',
     'Show-InstallReport',

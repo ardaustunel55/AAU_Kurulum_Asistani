@@ -24,6 +24,148 @@ $script:CachedCatalogPath     = $null
 $script:CachedCatalogLastWrite = $null
 
 # ============================================================================
+# TEST-CATALOGSCHEMA
+# ============================================================================
+function Test-CatalogSchema {
+<#
+.SYNOPSIS
+    Uygulama katalogunun yapisini, sema surumunu, zorunlu alanlarini,
+    tekrarlanan kimliklerini, kategori tutarliligini ve direct_url HTTPS
+    guvenligini dogrular.
+.OUTPUTS
+    [hashtable] IsValid, SchemaVersion, AppCount, CategoryCount, Errors, Warnings
+#>
+    param(
+        [Parameter(Mandatory)]
+        [PSCustomObject]$Catalog
+    )
+
+    $result = @{
+        IsValid       = $true
+        SchemaVersion = ""
+        AppCount      = 0
+        CategoryCount = 0
+        Errors        = @()
+        Warnings      = @()
+    }
+
+    $allowedSources = @('winget', 'msstore', 'direct_url')
+    $allowedArchs   = @('x64', 'x86', 'arm64', 'arm', 'any', 'neutral')
+
+    if ($null -eq $Catalog) {
+        $result.IsValid = $false
+        $result.Errors += "Katalog nesnesi bos."
+        return $result
+    }
+
+    # Sema surum uyumluluk kontrolu
+    if ($Catalog.version) {
+        $result.SchemaVersion = "$($Catalog.version)".Trim()
+        if ($result.SchemaVersion -notmatch '^\d+\.\d+\.\d+$') {
+            $result.Warnings += "Katalog surum formati semantik (x.y.z) degil: '$($result.SchemaVersion)'"
+        }
+    } else {
+        $result.Warnings += "Katalogda 'version' alani eksik (1.0.0 varsayiliyor)."
+        $result.SchemaVersion = "1.0.0"
+    }
+
+    if (-not $Catalog.applications) {
+        $result.IsValid = $false
+        $result.Errors += "Katalogda 'applications' alani eksik veya bos."
+        return $result
+    }
+
+    $definedCategories = @{}
+    if ($Catalog.categories) {
+        foreach ($cat in @($Catalog.categories)) {
+            $cid = "$($cat.id)".Trim().ToLowerInvariant()
+            if ($cid) {
+                if ($definedCategories.ContainsKey($cid)) {
+                    $result.Errors += "Tekrarlanan kategori kimligi: '$($cat.id)'"
+                } else {
+                    $definedCategories[$cid] = $true
+                }
+            } else {
+                $result.Errors += "Bos kategori kimligi tespit edildi."
+            }
+        }
+    } else {
+        $result.Warnings += "Katalogda 'categories' tanimi bulunamadi."
+    }
+    $result.CategoryCount = $definedCategories.Count
+
+    $apps = @($Catalog.applications)
+    $result.AppCount = $apps.Count
+    $seenIds = @{}
+
+    foreach ($app in $apps) {
+        $appId = if ($app.Id) { "$($app.Id)".Trim() }
+                 elseif ($app.id) { "$($app.id)".Trim() }
+                 elseif ($app.winget_id) { "$($app.winget_id)".Trim() }
+                 else { "" }
+        $appName = if ($app.Name) { "$($app.Name)".Trim() } else { "" }
+
+        if ([string]::IsNullOrWhiteSpace($appId)) {
+            $result.Errors += "Kimligi (Id) bos uygulama kaydi bulundu: '$appName'"
+            continue
+        }
+        $idKey = $appId.ToLowerInvariant()
+        if ($seenIds.ContainsKey($idKey)) {
+            $result.Errors += "Tekrarlanan uygulama kimligi (Id): '$appId'"
+        } else {
+            $seenIds[$idKey] = $true
+        }
+
+        if ([string]::IsNullOrWhiteSpace($appName)) {
+            $result.Errors += "Uygulama adi (Name) bos: '$appId'"
+        }
+
+        $src = if ($app.Source) { "$($app.Source)".Trim().ToLowerInvariant() } else { "winget" }
+        if ($src -notin $allowedSources) {
+            $result.Errors += "Gecersiz kaynak (Source='$src'): '$appId'"
+        }
+
+        $arch = if ($app.Architecture) { "$($app.Architecture)".Trim().ToLowerInvariant() } else { "" }
+        if ($arch -and ($arch -notin $allowedArchs)) {
+            $result.Warnings += "Beklenmeyen mimari (Architecture='$arch'): '$appId'"
+        }
+
+        $cat = if ($app.Category) { "$($app.Category)".Trim().ToLowerInvariant() } else { "" }
+        if (-not $cat) {
+            $result.Warnings += "Kategori eksik: '$appId'"
+        } elseif ($definedCategories.Count -gt 0 -and -not $definedCategories.ContainsKey($cat)) {
+            $result.Errors += "Tanimsiz kategori ('$cat'): '$appId'"
+        }
+
+        $instType = if ($app.InstallType) { "$($app.InstallType)".Trim().ToLowerInvariant() } else { "standard" }
+        if ($instType -eq 'direct_url' -or $src -eq 'direct_url') {
+            $dlUrl = if ($app.DownloadUrl) { "$($app.DownloadUrl)".Trim() } elseif ($app.download_url) { "$($app.download_url)".Trim() } else { "" }
+            if (-not $dlUrl) {
+                $result.Errors += "direct_url uygulamasinda DownloadUrl bos: '$appId'"
+            } elseif ($dlUrl -notmatch '^https://') {
+                $result.Errors += "direct_url icin yalnizca HTTPS izinli ('$dlUrl'): '$appId'"
+            }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($app.Publisher)) {
+            $result.Warnings += "Yayinci (Publisher) bos: '$appId'"
+        }
+        if ([string]::IsNullOrWhiteSpace($app.Description)) {
+            $result.Warnings += "Aciklama (Description) bos: '$appId'"
+        }
+        if ([string]::IsNullOrWhiteSpace($app.Website)) {
+            $result.Warnings += "Web sitesi (Website) bos: '$appId'"
+        }
+    }
+
+    if ($result.Errors.Count -gt 0) {
+        $result.IsValid = $false
+    }
+
+    return $result
+}
+
+# ============================================================================
 # IMPORT-APPCATALOG
 # ============================================================================
 function Import-AppCatalog {
@@ -73,6 +215,16 @@ function Import-AppCatalog {
             Write-LogError "Katalogda 'applications' alani bulunamadi."
             Write-Host "    [HATA] Katalog yapisi gecersiz: 'applications' alani eksik!" -ForegroundColor Red
             return $null
+        }
+
+        $schemaCheck = Test-CatalogSchema -Catalog $catalog
+        if (-not $schemaCheck.IsValid) {
+            foreach ($err in $schemaCheck.Errors) {
+                Write-LogError "Katalog sema hatasi: $err"
+            }
+        }
+        if ($schemaCheck.Warnings.Count -gt 0) {
+            Write-LogWarn "Katalog sema uyarisi sayisi: $($schemaCheck.Warnings.Count)"
         }
 
         $script:CachedCatalogData = $catalog
@@ -827,6 +979,7 @@ function Show-CatalogStats {
 # MODUL DISA AKTARIM
 # ============================================================================
 Export-ModuleMember -Function @(
+    'Test-CatalogSchema',
     'Import-AppCatalog',
     'Get-AppList',
     'Get-AppsByCategory',

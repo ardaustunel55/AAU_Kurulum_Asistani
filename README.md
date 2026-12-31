@@ -16,7 +16,7 @@
   <a href="https://www.instagram.com/aaukurulumasistani">
     <img src="https://img.shields.io/badge/Instagram-@aaukurulumasistani-E4405F?style=for-the-badge&logo=instagram&logoColor=white" alt="Instagram"/>
   </a>
-  <img src="https://img.shields.io/badge/Sürüm-2.0.0-blue?style=for-the-badge" alt="Sürüm"/>
+  <img src="https://img.shields.io/badge/Sürüm-2.1.0-blue?style=for-the-badge" alt="Sürüm"/>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"/>
   <img src="https://img.shields.io/badge/PowerShell-5.1+-5391FE?style=for-the-badge&logo=powershell&logoColor=white" alt="PowerShell"/>
   <img src="https://img.shields.io/badge/WinGet-Paket_Yöneticisi-00A4EF?style=for-the-badge&logo=windows-terminal&logoColor=white" alt="WinGet"/>
@@ -140,9 +140,9 @@ irm https://raw.githubusercontent.com/ardaustunel55/AAU_Kurulum_Asistani/master/
 > ⚠️ **Güvenlik notu:** Bu komut GitHub'daki betiği indirir ve çalıştırır. Uzak betikleri çalıştırmadan önce [kaynak kodunu](https://github.com/ardaustunel55/AAU_Kurulum_Asistani/blob/master/Start-AAU.ps1) inceleyin.
 
 **Başlangıç betiği şunları yapar:**
-1. 📥 GitHub'dan proje arşivini indirir
-2. 📂 `%LOCALAPPDATA%\AAU_Kurulum_Asistani` konumuna yerleştirir
-3. ✅ Dosya bütünlüğünü doğrular (`AAU.cmd` + `src/main.ps1`)
+1. 📥 GitHub'dan alınan commit SHA ile eşleşen HTTPS arşivini indirir
+2. 📂 Staging klasörüne açıp zorunlu modül ve dosya varlığını doğrular
+3. 🔄 Kullanıcı verilerini (`logs/`, `reports/`, `data/backups/`) koruyarak atomik güncelleme yapar (hata olursa rollback ile geri döner)
 4. 🚀 Uygulamayı otomatik olarak başlatır
 
 ### Yöntem 2: Manuel Kurulum 🔧
@@ -374,14 +374,16 @@ flowchart TD
 <a id="guvenlik"></a>
 ## 🛡️ Güvenlik
 
-> **AAU, güvenliği tasarım prensibi olarak benimser.**
+> **AAU'da uygulanan gerçek güvenlik kontrolleri ve bilinen sınırlar şeffaf biçimde aşağıda belgelenmiştir. Ayrıntılar için [SECURITY.md](SECURITY.md) dosyasına bakın.**
 
-- 🔒 **Salt okunur varsayılan mod** — Kullanıcı onayı olmadan hiçbir işlem gerçekleştirilmez
-- 🛡️ **UAC entegrasyonu** — Yönetici yetkileri Windows güvenlik mekanizmasıyla yönetilir
-- 🔍 **Kaynak doğrulama** — Paket kimliği ve kaynağı kurulum öncesi kontrol edilir
+- 🔒 **Kullanıcı onayı ve standart mod** — Kurulum ve sistem değişiklikleri kullanıcı onayıyla çalışır; salt-okunur inceleme için `AAU.cmd --no-admin` kullanılabilir
+- 🛡️ **UAC entegrasyonu** — Yönetici yetkileri Windows UAC üzerinden yönetilir
+- 🔍 **Kaynak güven politikası ve doğrulama** — `winget`, `msstore` ve `direct_url` için ayrı politikalar uygulanır; `direct_url` indirmelerinde HTTPS, boyut/zaman aşımı sınırı, SHA-256 (tanımlıysa), Authenticode imza kontrolü ve geçici dosya temizliği yapılır
+- 🧩 **Katalog şema doğrulaması** — `Test-CatalogSchema` ile tekrarlanan ID, tanımsız kategori ve HTTPS dışı indirme bağlantıları denetlenir
+- 🔄 **Atomik güncelleme ve rollback** — `Start-AAU.ps1` commit SHA sabitli arşiv indirir, staging doğrulaması yapar ve hata halinde önceki sürüme geri döner
 - 🚫 **Hassas veri koruması** — Parola, API anahtarı veya kişisel veri depoya eklenmez
 - 📋 **Şeffaf loglama** — Tüm işlemler `logs/` dizininde kayıt altına alınır
-- ⚠️ **Uzak betik uyarısı** — `Start-AAU.ps1` çalıştırılmadan önce kaynak kodu incelenmelidir
+- ⚠️ **Bilinen sınırlar** — `.ps1` betikleri henüz ticari kod imzalama sertifikasıyla imzalanmadığı için `AAU.cmd` `-ExecutionPolicy Bypass` kullanır; uzak betikleri çalıştırmadan önce kaynak kodunu inceleyin
 
 ---
 
@@ -397,11 +399,12 @@ flowchart TD
 - [x] ✅ Yönetici paneli ve katalog yönetim araçları
 - [x] ✅ Donanım bilgisi, sürücü, ağ ve sistem raporlama
 - [x] ✅ Sürüm geçmişi ve detaylı değişiklik günlüğü ([CHANGELOG.md](CHANGELOG.md))
-- [x] ✅ 62 senaryolu otomatik test paketi (`test_runner.ps1`)
+- [x] ✅ 62 senaryolu test paketi (`test_runner.ps1`) + güvenlik/şema testleri (`tests/security_and_schema.ps1`, `tests/AAU.Tests.ps1`)
 - [x] ✅ GitHub üzerinden tek komutla kurulum betiği
-- [ ] 🔄 Bütünlük doğrulamalı otomatik güncelleme mekanizması
+- [x] ✅ Atomik güncelleme, commit SHA sabitleme ve otomatik rollback (`Start-AAU.ps1`)
+- [x] ✅ GitHub Actions CI/CD doğrulama hattı ve `SECURITY.md`
 - [ ] 📊 Gelişmiş kurulum geçmişi ve istatistikleri
-- [ ] 🔏 İmzalı dağıtım paketi
+- [ ] 🔏 Kod imzalı dağıtım paketi (EV/OV sertifika gerektirir)
 - [ ] 🌍 Çoklu dil desteği (i18n)
 
 ---

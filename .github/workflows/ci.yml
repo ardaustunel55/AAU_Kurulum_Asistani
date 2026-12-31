@@ -1,0 +1,34 @@
+name: AAU CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Guvenlik, sema ve sozdizimi testlerini calistir (PowerShell 5.1)
+        shell: powershell
+        run: |
+          & .\tests\security_and_schema.ps1
+
+      - name: JSON dosyalarinin gecerliligini dogrula
+        shell: powershell
+        run: |
+          $jsonFiles = @(
+            "data\apps\apps.json",
+            "data\profiles\profiles.json",
+            "config\settings.json"
+          )
+          foreach ($jf in $jsonFiles) {
+            if (Test-Path -LiteralPath $jf) {
+              $null = Get-Content -LiteralPath $jf -Raw -Encoding UTF8 | ConvertFrom-Json
+              Write-Host "[OK] JSON gecerli: $jf"
+            }
+          }
